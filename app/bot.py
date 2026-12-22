@@ -1,4 +1,4 @@
-import asyncio, logging, uuid
+import asyncio, logging, re, uuid
 from pathlib import Path
 from html import escape
 from aiogram import Router, F, BaseMiddleware
@@ -14,7 +14,7 @@ from .db import Session, User, Account, UserToken, InstagramGrant, Audit, Post, 
 from .meta import login_url, config_id, confirm, get, ConnectError
 from .core import decrypt
 from .media import watermark, render, probe, prepare_image
-from .posts import Edit, view as post_view, new_draft, to_utc
+from .posts import Edit, view as post_view, new_draft, attach, to_utc
 from PIL import Image
 
 router = Router()
@@ -89,7 +89,8 @@ def screen(uid, key):
                     kb(*rows, HOME))
         if key == "video":
             return ("🎬 <b>Video Editor</b>\n\nSend a video here (up to 20 MB, first 3 minutes used). "
-                    "You get back a 9:16 copy with your watermark and balanced audio.", kb(HOME))
+                    "You get back a 9:16 copy with your watermark and balanced audio.\n\n"
+                    "Optional message with the video: <code>trim 2-20</code> and/or <code>crop</code>.", kb(HOME))
         if key == "brand":
             return (f"🎨 <b>Branding</b>\n\nWatermark name: <b>{escape(u.brand or 'Not set')}</b>",
                     kb([("✏️ Set brand name", "setbrand")], [("🖼 Upload logo", "setlogo")], HOME))
@@ -204,7 +205,7 @@ async def click(q: CallbackQuery, state: FSMContext):
             p = db.query(Post).filter_by(id=int(pid), user_id=uid).first()
         if p and screen(uid, "video")[0].startswith("🎬"):
             await state.set_state(Upload.image if kind == "image" else None)
-            await state.update_data(caption=p.caption)
+            await state.update_data(caption=p.caption, post=p.id)
             view = (f"Send the {'photo' if kind == 'image' else 'video (3 seconds or more)'} now.", kb(HOME))
         else:
             view = screen(uid, "video")
@@ -350,7 +351,7 @@ async def image_post(m: Message, state: FSMContext):
         log.exception("Image upload failed")
         path.unlink(missing_ok=True)
         return await m.answer("That image couldn't be used. Send a JPG or PNG under 8 MB.", reply_markup=kb(HOME))
-    pid = new_draft(uid, path, await saved_caption(state, uid))
+    pid = attach(uid, (await state.get_data()).get("post"), path, await saved_caption(state, uid))
     await state.clear()
     text, rows = post_view(uid, f"post:{pid}")
     await send(m, (text, kb(*rows, HOME, pairs=True)))
@@ -374,21 +375,38 @@ async def video(m: Message, state: FSMContext):
             return await m.answer("Monthly video limit reached.", reply_markup=kb(HOME))
         brand = u.brand or u.username or "Naija Pulse"
         db.commit()
+    trim = re.search(r"trim\s+(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)", m.caption or "", re.I)
+    start, end = (float(trim[1]), float(trim[2])) if trim else (0.0, None)
+    crop = "crop" in (m.caption or "").lower()
     key = uuid.uuid4().hex
     src, out, logo = folder / f"{key}.mp4", folder / f"{key}_out.mp4", folder / "logo.png"
-    status = await m.answer("⏳ 1/3 Downloading your video...")
+    status = await m.answer("⏳ 1/3 Downloading video.")
     try:
         await asyncio.wait_for(m.bot.download(v, destination=src), 120)
-        await probe(src)
-        await status.edit_text("⏳ 2/3 Editing. This can take a few minutes...")
+        log.info("Stage 1 done: %d bytes downloaded", src.stat().st_size)
+        total = await probe(src)
+        if end is not None and not (start + 3 <= end <= total + 1):
+            raise ValueError(f"Trim must keep at least 3 seconds inside the {total:.1f}s video.")
+        await status.edit_text("⏳ 2/3 Editing and optimizing video.")
+        length, shown = min((end or total) - start, 180), [0]
+        async def report(done):
+            percent = min(int(done / length * 100), 99)
+            if percent >= shown[0] + 20:
+                shown[0] = percent
+                log.info("Stage 2: %d%%", percent)
+                try: await status.edit_text(f"⏳ 2/3 Editing and optimizing video. {percent}%")
+                except TelegramAPIError: pass
         custom = folder / "logo_custom.png"
         if custom.exists(): logo = custom
         else: watermark(brand, logo)
-        await render(src, logo, out)
-        await probe(out)
-        await status.edit_text("⏳ 3/3 Sending it back...")
-        await m.answer_video(FSInputFile(out), caption="✅ Your branded video", reply_markup=kb(
-            [("📤 Publish or Schedule", f"post:{new_draft(uid, out, await saved_caption(state, uid))}")], HOME))
+        await render(src, logo, out, start, end, crop, report)
+        seconds = await probe(out)
+        await status.edit_text("⏳ 3/3 Preparing video for publishing.")
+        await m.answer_video(FSInputFile(out), caption=f"✅ Video edited: {seconds:.1f}s, 9:16, {out.stat().st_size / 1e6:.1f} MB, "
+            f"{'cropped to fill' if crop else 'fitted'}, watermark added, audio levelled.", reply_markup=kb(
+            [("📤 Publish or Schedule",
+              f"post:{attach(uid, (await state.get_data()).get('post'), out, await saved_caption(state, uid))}")], HOME))
+        log.info("Stage 3 done for user %s", uid)
         await state.clear()
     except Exception as e:
         log.exception("Video processing failed for user %s", uid)
