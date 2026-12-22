@@ -11,10 +11,11 @@ Base.metadata.create_all(engine)
 def test_encryption_state_and_isolation():
     with Session() as db:
         db.add_all([User(id=1), User(id=2)]); db.commit()
-        s = core.make_state(1)
-        assert core.use_state(db, s) == 1
+        s = core.make_state(1, "facebook")
+        assert core.use_state(db, s) == (1, "facebook")
         with pytest.raises(ValueError): core.use_state(db, s)
-        meta.save_accounts(db, 1, [{"id": "9", "name": "P", "access_token": "secret"}], "", None)
+        core.set_plan(db.get(User, 1), "PRO")
+        meta.save_accounts(db, 1, "facebook", [{"id": "9", "name": "P", "access_token": "secret"}], "", None, "usertoken")
         a = db.query(Account).one()
         assert a.token != "secret" and core.decrypt(a.token) == "secret"
         assert db.query(Account).filter_by(user_id=2).count() == 0
@@ -34,3 +35,15 @@ def test_render(tmp_path):
     media.watermark("Test", logo)
     asyncio.run(media.render(src, logo, out))
     assert out.stat().st_size > 0
+
+def test_paywall_and_screens(monkeypatch):
+    from app import bot
+    monkeypatch.setenv("ADMIN_TELEGRAM_ID", "5")
+    with Session() as db:
+        db.add(User(id=5, username="boss")); db.commit()
+    assert "Premium" in bot.screen(5, "fb")[0]
+    bot.admin_act(["set", "5", "PRO"])
+    for key in ("menu", "dash", "fb", "ig", "video", "brand", "sub", "help"):
+        assert bot.screen(5, key)[0]
+    for parts in (["admin"], ["pending"], ["users", "0"], ["user", "5"]):
+        assert bot.admin_screen(parts)[0]

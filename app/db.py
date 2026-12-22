@@ -34,6 +34,13 @@ class Account(Base):
     status: Mapped[str] = mapped_column(String(20), default="connected")
     checked: Mapped[datetime] = mapped_column(default=now)
 
+class UserToken(Base):
+    __tablename__ = "user_tokens"
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    platform: Mapped[str] = mapped_column(String(10), primary_key=True)
+    token: Mapped[str] = mapped_column(String(2000))
+    expires: Mapped[datetime | None]
+
 class UsedState(Base):
     __tablename__ = "used_states"
     nonce: Mapped[str] = mapped_column(String(64), primary_key=True)

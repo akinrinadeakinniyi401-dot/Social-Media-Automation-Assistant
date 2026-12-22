@@ -10,8 +10,8 @@ def box():
 def encrypt(s): return box().encrypt(s.encode()).decode()
 def decrypt(s): return box().decrypt(s.encode()).decode()
 
-def make_state(uid):
-    return encrypt(json.dumps({"u": uid, "n": secrets.token_hex(16)}))
+def make_state(uid, platform):
+    return encrypt(json.dumps({"u": uid, "p": platform, "n": secrets.token_hex(16)}))
 
 def use_state(db, state):
     """Valid for 10 minutes, once."""
@@ -19,7 +19,7 @@ def use_state(db, state):
     if db.get(UsedState, d["n"]):
         raise ValueError("state already used")
     db.add(UsedState(nonce=d["n"])); db.commit()
-    return d["u"]
+    return d["u"], d["p"]
 
 def plan_of(u):
     if u.plan != "FREE" and (not u.expires or u.expires < now()):

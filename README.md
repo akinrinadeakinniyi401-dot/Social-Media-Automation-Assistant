@@ -1,11 +1,8 @@
-# Naija Pulse (phase 1)
+# Naija Pulse
 
-Working: registration, dashboard, brand watermark, vertical video branding, Meta account
-connection (encrypted tokens), plan requests and admin approval, quotas.
+Working: button interface, paid-plan lock, admin panel, separate Facebook and Instagram connection, video watermarking.
 
-Not built yet: publishing, scheduling, AI content and uniqueness engine, RSS sourcing,
-AI video creator, subtitles/intro/outro/thumbnails, custom logo upload, broadcast and
-user lists, token refresh alerts, rate limiting, backups and cleanup.
+Not built: publishing, scheduling, AI content, uniqueness engine, news sourcing, AI video creator, subtitles, intro/outro, thumbnails, logo upload, broadcast, expiry reminders, rate limiting, backups.
 
 ## Render
 1. Push to a private GitHub repo. In Render: New > Web Service > the repo, Python runtime.
@@ -30,7 +27,7 @@ user lists, token refresh alerts, rate limiting, backups and cleanup.
 - Check META_GRAPH_VERSION against Meta's current version.
 
 ## Admin
-/approve ID PRO 30 (also extends or upgrades), /reject ID, /downgrade ID, /ban ID, /unban ID, /pending, /stats
+Send /admin, or press Admin Panel in the menu.
 
 ## Tests
 `pip install -r requirements.txt && python -m pytest`
