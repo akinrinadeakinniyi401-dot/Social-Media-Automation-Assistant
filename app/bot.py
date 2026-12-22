@@ -1,4 +1,5 @@
-import asyncio, uuid
+import asyncio, logging, uuid
+from pathlib import Path
 from html import escape
 from aiogram import Router, F, BaseMiddleware
 from aiogram.exceptions import TelegramAPIError
@@ -9,15 +10,19 @@ from aiogram.types import (Message, CallbackQuery, FSInputFile, InlineKeyboardMa
     BotCommand, BotCommandScopeChat)
 from .config import env, DATA, PLANS
 from .core import make_state, plan_of, set_plan, take_video
-from .db import Session, User, Account, UserToken, InstagramGrant, Audit, Post
+from .db import Session, User, Account, UserToken, InstagramGrant, Audit, Post, Article
 from .meta import login_url, config_id, confirm, get, ConnectError
 from .core import decrypt
-from .media import watermark, render
+from .media import watermark, render, probe, prepare_image
 from .posts import Edit, view as post_view, new_draft, to_utc
 from PIL import Image
 
 router = Router()
+log = logging.getLogger(__name__)
 router.message.filter(F.chat.type == "private")
+
+class Upload(StatesGroup):
+    image = State()
 
 class Form(StatesGroup):
     brand = State()
@@ -193,6 +198,13 @@ async def click(q: CallbackQuery, state: FSMContext):
                     db.query(UserToken).filter_by(user_id=uid, platform=platform).delete()
                 db.commit()
         notice, view = "Disconnected", screen(uid, "fb" if platform == "facebook" else "ig")
+    elif data.startswith("show:"):
+        with Session() as db:
+            p = db.query(Post).filter_by(id=int(data[5:]), user_id=uid).first()
+        if p and p.file and Path(p.file).exists():
+            send_media = q.message.answer_photo if p.file.endswith(".jpg") else q.message.answer_video
+            await send_media(FSInputFile(p.file))
+        view = screen(uid, "menu") if not p else (post_view(uid, f"post:{p.id}")[0], kb(*post_view(uid, f"post:{p.id}")[1], HOME, pairs=True))
     elif data.split(":")[0] in ("list", "post", "to", "now", "del"):
         text, rows = post_view(uid, data)
         view = (text, kb(*rows, HOME, pairs=True))
@@ -304,9 +316,36 @@ async def broadcast(m: Message, command: CommandObject):
         await asyncio.sleep(0.05)
     await m.answer(f"Sent to {sent} of {len(ids)}.")
 
-@router.message(F.video)
-async def video(m: Message):
-    v, uid = m.video, m.from_user.id
+async def saved_caption(state, uid):
+    aid = (await state.get_data()).get("article")
+    with Session() as db:
+        a = db.query(Article).filter_by(id=aid or 0, user_id=uid).first()
+    return a.caption if a else ""
+
+@router.message(Upload.image, F.photo | F.document)
+async def image_post(m: Message, state: FSMContext):
+    uid = m.from_user.id
+    with Session() as db:
+        if plan_of(db.get(User, uid)) == "FREE": return
+    f = m.photo[-1] if m.photo else m.document
+    folder = DATA / "users" / str(uid); folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{uuid.uuid4().hex}.jpg"
+    try:
+        if (f.file_size or 0) > 8 * 1024 * 1024: raise ValueError("too large")
+        await m.bot.download(f, destination=path)
+        prepare_image(path, path)
+    except Exception:
+        log.exception("Image upload failed")
+        path.unlink(missing_ok=True)
+        return await m.answer("That image couldn't be used. Send a JPG or PNG under 8 MB.", reply_markup=kb(HOME))
+    pid = new_draft(uid, path, await saved_caption(state, uid))
+    await state.clear()
+    text, rows = post_view(uid, f"post:{pid}")
+    await send(m, (text, kb(*rows, HOME, pairs=True)))
+
+@router.message(F.video | F.animation | F.document.mime_type.startswith("video/"))
+async def video(m: Message, state: FSMContext):
+    v, uid = m.video or m.animation or m.document, m.from_user.id
     with Session() as db:
         if plan_of(db.get(User, uid)) == "FREE":
             return await send(m, screen(uid, "video"))
@@ -325,20 +364,27 @@ async def video(m: Message):
         db.commit()
     key = uuid.uuid4().hex
     src, out, logo = folder / f"{key}.mp4", folder / f"{key}_out.mp4", folder / "logo.png"
-    await m.answer("⏳ Processing your video...", reply_markup=kb(HOME))
+    status = await m.answer("⏳ 1/3 Downloading your video...")
     try:
-        await m.bot.download(v, destination=src)
+        await asyncio.wait_for(m.bot.download(v, destination=src), 120)
+        await probe(src)
+        await status.edit_text("⏳ 2/3 Editing. This can take a few minutes...")
         custom = folder / "logo_custom.png"
         if custom.exists(): logo = custom
         else: watermark(brand, logo)
         await render(src, logo, out)
+        await probe(out)
+        await status.edit_text("⏳ 3/3 Sending it back...")
         await m.answer_video(FSInputFile(out), caption="✅ Your branded video", reply_markup=kb(
-            [("📤 Publish or Schedule", f"post:{new_draft(uid, out)}")], HOME))
-    except Exception:
+            [("📤 Publish or Schedule", f"post:{new_draft(uid, out, await saved_caption(state, uid))}")], HOME))
+        await state.clear()
+    except Exception as e:
+        log.exception("Video processing failed for user %s", uid)
+        reason = str(e) if isinstance(e, ValueError) else "Processing failed."
         with Session() as db:
             db.get(User, uid).videos -= 1; db.commit()
         out.unlink(missing_ok=True)
-        await m.answer("Processing failed. Your quota was not charged.", reply_markup=kb(HOME))
+        await m.answer(f"❌ {reason} Your quota was not charged.", reply_markup=kb(HOME))
 
 @router.message()
 async def other(m: Message):

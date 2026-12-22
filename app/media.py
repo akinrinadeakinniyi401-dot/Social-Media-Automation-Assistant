@@ -1,4 +1,4 @@
-import asyncio, imageio_ffmpeg
+import asyncio, re, imageio_ffmpeg
 from PIL import Image, ImageDraw, ImageFont
 
 lock = asyncio.Semaphore(1)  # one render at a time
@@ -29,3 +29,29 @@ async def render(src, logo, out):
             p.kill(); raise RuntimeError("render timed out")
     if code:
         raise RuntimeError("render failed")
+
+MIN_SECONDS = 3  # Instagram Reels minimum
+
+async def probe(path):
+    """Duration in seconds; raises ValueError with a message for the user."""
+    p = await asyncio.create_subprocess_exec(imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-i", str(path),
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+    out = (await asyncio.wait_for(p.communicate(), 60))[1].decode(errors="ignore")
+    m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", out)
+    if not m or "Video:" not in out:
+        raise ValueError("This file isn't a readable video. Send an MP4 or MOV.")
+    seconds = int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3])
+    if seconds < MIN_SECONDS:
+        raise ValueError(f"The video is {seconds:.2f}s long. Send at least {MIN_SECONDS} seconds.")
+    return seconds
+
+def prepare_image(src, dst):
+    """JPEG within Instagram's 4:5 to 1.91:1 shape, padded rather than cropped."""
+    with Image.open(src) as im:
+        im = im.convert("RGB")
+    im.thumbnail((1440, 1440))
+    w, h = im.size
+    size = (max(w, round(h * 0.8)), max(h, round(w / 1.91)))
+    canvas = Image.new("RGB", size)
+    canvas.paste(im, ((size[0] - w) // 2, (size[1] - h) // 2))
+    canvas.save(dst, "JPEG", quality=90)

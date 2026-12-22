@@ -2,10 +2,11 @@ import asyncio, logging, re
 from contextlib import asynccontextmanager
 from aiogram import Bot, Dispatcher
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, FileResponse
+from pathlib import Path
 from .bot import router, setup, kb, HOME
-from .config import env
-from .core import use_state, StateUsed, fingerprint, why_rejected
+from .config import env, DATA
+from .core import box, use_state, StateUsed, fingerprint, why_rejected
 from .db import Session
 from .publish import scheduler
 from .ai import router as ai_router
@@ -37,6 +38,16 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 
 @app.get("/health")
 def health(): return {"ok": True}
+
+@app.get("/media/{token}")
+def media(token: str):
+    try:
+        path = Path(box().decrypt(token.encode(), ttl=3600).decode()).resolve()
+        if path.suffix == ".jpg" and path.is_relative_to(DATA.resolve()) and path.is_file():
+            return FileResponse(path, media_type="image/jpeg")
+    except Exception:
+        pass
+    return HTMLResponse("Not found", 404)
 
 def page(text, status=200): return HTMLResponse(f"<h2>{text}</h2>", status)
 

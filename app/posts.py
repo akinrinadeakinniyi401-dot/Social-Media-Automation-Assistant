@@ -19,9 +19,9 @@ def to_utc(text):
     if utc <= now(): raise ValueError("past")
     return utc
 
-def new_draft(uid, path):
+def new_draft(uid, path, caption=""):
     with Session() as db:
-        p = Post(user_id=uid, file=str(path)); db.add(p); db.commit()
+        p = Post(user_id=uid, file=str(path), caption=caption[:2200]); db.add(p); db.commit()
         return p.id
 
 def view(uid, data):
@@ -39,25 +39,26 @@ def view(uid, data):
         editable = p.status in ("draft", "scheduled", "failed")
         if action == "to" and editable:
             a = db.query(Account).filter_by(id=int(args[1]), user_id=uid).first()
-            if a:
+            if a and (p.file or a.platform == "facebook"):
                 if p.account_id and p.account_id != a.id:  # separate record per destination
                     p = Post(user_id=uid, file=p.file, caption=p.caption); db.add(p)
                 p.account_id, p.status, p.due = a.id, "draft", None
-        elif action == "now" and editable and p.account_id:
+        elif action == "now" and editable and p.account_id and (p.file or p.caption):
             p.status, p.due, p.attempts = "scheduled", now(), 0
         elif action == "del" and editable:
-            if db.query(Post).filter_by(file=p.file).count() == 1: Path(p.file).unlink(missing_ok=True)
+            if db.query(Post).filter_by(file=p.file).count() == 1 and p.file: Path(p.file).unlink(missing_ok=True)
             db.delete(p); db.commit()
             return "Deleted.", [[("🗂 My Posts", "list")]]
         db.commit()
         a = db.get(Account, p.account_id) if p.account_id else None
         when = p.due.replace(tzinfo=timezone.utc).astimezone(zone()).strftime("%d %b %H:%M") if p.due else "not set"
-        text = (f"📝 <b>Post #{p.id}</b> ({p.status})\n\nTo: {escape(a.platform + ': ' + a.name) if a else 'choose below'}"
-                f"\nWhen: {when}\nCaption: {escape(p.caption[:500]) or 'none'}")
+        text = (f"📝 <b>{'Text' if not p.file else 'Image' if p.file.endswith('.jpg') else 'Video'} post #{p.id}</b> ({p.status})\n\nTo: {escape(a.platform + ': ' + a.name) if a else 'choose below'}"
+                f"\nWhen: {when}\nCaption: {escape(p.caption[:3000]) or 'none'}")
         if p.status not in ("draft", "scheduled", "failed"):
             return text, [[("🔄 Refresh", f"post:{p.id}")]]
         buttons = [[(f"{'📘' if x.platform == 'facebook' else '📸'} {x.name[:30]}", f"to:{p.id}:{x.id}")]
-                   for x in db.query(Account).filter_by(user_id=uid)]
+                   for x in db.query(Account).filter_by(user_id=uid) if p.file or x.platform == "facebook"]
+        if p.file: buttons.append([("👁 Preview media", f"show:{p.id}")])
         buttons.append([("✏️ Edit caption", f"cap:{p.id}")])
         if a: buttons.append([("🚀 Publish now", f"now:{p.id}"), ("🕒 Schedule", f"when:{p.id}")])
         buttons.append([("🗑 Delete", f"del:{p.id}")])

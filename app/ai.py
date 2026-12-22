@@ -1,12 +1,17 @@
+import re
 from html import escape
 from aiogram import Router, F
 from aiogram.filters import Command, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import Message, CallbackQuery
-from .bot import Register, kb, HOME, screen, is_admin
+from aiogram.types import Message, CallbackQuery, FSInputFile
+from .bot import Register, Upload, kb, HOME, screen, is_admin
+from .config import DATA
+from .media import prepare_image
+from .posts import new_draft
+from .web import article, news_image
 from .content import CATEGORIES, write, headlines
-from .db import Session, Article, Style, Feed, Post
+from .db import Session, Article, Style, Feed
 
 router = Router()
 router.message.filter(F.chat.type == "private")
@@ -28,9 +33,13 @@ async def produce(m, uid, source, link=""):
     except Exception as e:
         return await show(m, escape(str(e) if isinstance(e, RuntimeError) else "Writing failed. Try again."), BACK)
     await show(m, f"<b>{escape(d['headline'][:200])}</b>\n\n{escape(d['body'][:2800])}\n\n"
-               f"🖼 Thumbnail text: {escape(d['thumbnail'][:100])}\n\n⚠️ Check the facts before publishing."
+               f"{escape(d['hashtags'])}\n\n⚠️ Check the facts before publishing."
                + (f"\nSource: {escape(link)}" if link else ""),
-               [("✅ Checked: use as caption", f"ai:use:{aid}")], BACK)
+               *post_types(aid), BACK)
+
+def post_types(aid):
+    return [[("📝 Text post", f"ai:make:{aid}:text"), ("🖼 Image post", f"ai:make:{aid}:image")],
+            [("🎬 Video post", f"ai:make:{aid}:video"), ("📰 News image", f"ai:pic:{aid}")]]
 
 @router.callback_query(F.data.startswith("ai:"))
 async def click(q: CallbackQuery, state: FSMContext):
@@ -43,6 +52,7 @@ async def click(q: CallbackQuery, state: FSMContext):
     action = parts[1]
     if action == "home":
         await show(m, "✍️ <b>AI Writer</b>", [("📝 From my text", "ai:text"), ("🎯 My style", "ai:style")],
+                   [("📚 Saved articles", "ai:saved")],
                    *[[(c.title(), f"ai:cat:{c}")] for c in CATEGORIES])
     elif action in ("text", "style"):
         await state.set_state(AI.source if action == "text" else AI.style)
@@ -60,15 +70,41 @@ async def click(q: CallbackQuery, state: FSMContext):
         items = data.get("items", [])
         if int(parts[2]) < len(items):
             x = items[int(parts[2])]
-            await produce(m, uid, x["title"] + "\n" + x["summary"], x["link"])
-    elif action == "use":
+            text, _ = await article(x["link"])
+            await produce(m, uid, x["title"] + "\n" + x["summary"] + "\n" + text, x["link"])
+    elif action == "saved":
+        with Session() as db:
+            rows = db.query(Article).filter_by(user_id=uid).order_by(Article.id.desc()).limit(8)
+            buttons = [[(a.headline[:40], f"ai:open:{a.id}")] for a in rows]
+        await show(m, "📚 <b>Saved articles</b>", *buttons, BACK)
+    else:
         with Session() as db:
             a = db.query(Article).filter_by(id=int(parts[2]), user_id=uid).first()
-            p = db.query(Post).filter_by(user_id=uid, status="draft").order_by(Post.id.desc()).first()
-            if a and p:
-                p.caption = a.caption; db.commit()
-                return await show(m, "Caption added. Preview it before publishing.", [("📝 Open post", f"post:{p.id}")])
-        await show(m, "Send a video first to create a draft post, then tap this again.", BACK)
+        if not a: return
+        link = (re.findall(r"Source: (\S+)", a.caption) or [""])[0]
+        folder = DATA / "users" / str(uid); folder.mkdir(parents=True, exist_ok=True)
+        if action == "open":
+            await show(m, escape(a.caption[:3500]), *post_types(a.id), BACK)
+        elif action == "pic":
+            path = folder / f"news_{a.id}.jpg"
+            if not link or not await news_image(link, path):
+                return await show(m, "No usable image was found for this story. Upload your own with Image post.",
+                                  *post_types(a.id))
+            await m.answer_photo(FSInputFile(path), caption="Image from the source article. It may be copyrighted: "
+                "use it only if the publisher's terms or permission allow.",
+                reply_markup=kb([("✅ I have permission, use it", f"ai:usepic:{a.id}")], HOME))
+        elif action == "usepic":
+            path = folder / f"news_{a.id}.jpg"
+            if path.exists():
+                prepare_image(path, path)
+                await show(m, "Image post saved.", [("📝 Open post", f"post:{new_draft(uid, path, a.caption)}")])
+        elif parts[3] == "text":
+            await show(m, "Text post saved (Facebook only).",
+                       [("📝 Open post", f"post:{new_draft(uid, '', a.caption)}")])
+        else:
+            await state.set_state(Upload.image if parts[3] == "image" else None)
+            await state.update_data(article=a.id)
+            await show(m, f"Send the {'photo' if parts[3] == 'image' else 'video (3 seconds or more)'} now.", BACK)
 
 @router.message(AI.source, F.text, ~F.text.startswith("/"))
 async def from_text(m: Message, state: FSMContext):

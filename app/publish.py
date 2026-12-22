@@ -2,8 +2,9 @@ import asyncio, logging, sqlite3
 from datetime import timedelta
 from pathlib import Path
 import httpx
-from .config import DATA
-from .core import decrypt, plan_of
+from urllib.parse import urlparse
+from .config import DATA, env
+from .core import decrypt, encrypt, plan_of
 from .db import Session, Post, Account, User, engine, now
 from .meta import version
 
@@ -17,6 +18,11 @@ async def call(c, method, url, **kw):
         raise RuntimeError(f"Meta: {str(msg)[:200]}")
     return body
 
+def media_url(path):
+    """Short-lived encrypted link so Instagram can download one image."""
+    u = urlparse(env("META_REDIRECT_URI"))
+    return f"{u.scheme}://{u.netloc}/media/{encrypt(str(path))}"
+
 async def wait_for(c, url, token, read, good, bad):
     for _ in range(30):
         state = read(await call(c, "GET", url, params={"access_token": token}))
@@ -28,6 +34,23 @@ async def wait_for(c, url, token, read, good, bad):
 async def upload(c, platform, ext, token, path, caption, sending):
     """sending() is called just before the step that can make the post public."""
     base = f"{GRAPH}/{version()}"
+    if not path:
+        if platform != "facebook": raise PermissionError("Instagram needs an image or video")
+        sending()
+        return (await call(c, "POST", f"{base}/{ext}/feed", data={"access_token": token, "message": caption}))["id"]
+    if path.endswith(".jpg"):
+        if platform == "facebook":
+            sending()
+            with open(path, "rb") as f:
+                return (await call(c, "POST", f"{base}/{ext}/photos", files={"source": f},
+                                   data={"access_token": token, "caption": caption}))["id"]
+        box = (await call(c, "POST", f"{base}/{ext}/media", data={"access_token": token, "caption": caption,
+                          "image_url": media_url(path)}))["id"]
+        await wait_for(c, f"{base}/{box}?fields=status_code", token,
+                       lambda b: b["status_code"], "FINISHED", {"ERROR", "EXPIRED"})
+        sending()
+        return (await call(c, "POST", f"{base}/{ext}/media_publish",
+                           data={"access_token": token, "creation_id": box}))["id"]
     if platform == "facebook":
         sending()
         with open(path, "rb") as f:
