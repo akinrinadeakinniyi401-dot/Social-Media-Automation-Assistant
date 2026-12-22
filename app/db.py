@@ -54,6 +54,38 @@ class InstagramGrant(Base):
     business_id: Mapped[str] = mapped_column(String(64))
     config_id: Mapped[str] = mapped_column(String(64))
 
+class Post(Base):
+    __tablename__ = "posts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    account_id: Mapped[int | None]
+    file: Mapped[str] = mapped_column(String(500))
+    caption: Mapped[str] = mapped_column(String(2200), default="")
+    status: Mapped[str] = mapped_column(String(12), default="draft")
+    due: Mapped[datetime | None]
+    attempts: Mapped[int] = mapped_column(default=0)
+    external_id: Mapped[str] = mapped_column(String(64), default="")
+
+class Article(Base):
+    __tablename__ = "articles"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    headline: Mapped[str] = mapped_column(String(300))
+    body: Mapped[str] = mapped_column(String)
+    caption: Mapped[str] = mapped_column(String(2200))
+    created: Mapped[datetime] = mapped_column(default=now)
+    def data(self): return {"headline": self.headline, "body": self.body}
+
+class Style(Base):
+    __tablename__ = "styles"
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    text: Mapped[str] = mapped_column(String(500))
+
+class Feed(Base):
+    __tablename__ = "feeds"
+    url: Mapped[str] = mapped_column(String(500), primary_key=True)
+    category: Mapped[str] = mapped_column(String(20))
+
 class UsedState(Base):
     __tablename__ = "used_states"
     nonce: Mapped[str] = mapped_column(String(64), primary_key=True)

@@ -1,24 +1,27 @@
-import uuid
+import asyncio, uuid
 from html import escape
 from aiogram import Router, F, BaseMiddleware
 from aiogram.exceptions import TelegramAPIError
-from aiogram.filters import Command
+from aiogram.filters import Command, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (Message, CallbackQuery, FSInputFile, InlineKeyboardMarkup, InlineKeyboardButton,
     BotCommand, BotCommandScopeChat)
 from .config import env, DATA, PLANS
 from .core import make_state, plan_of, set_plan, take_video
-from .db import Session, User, Account, UserToken, InstagramGrant, Audit
+from .db import Session, User, Account, UserToken, InstagramGrant, Audit, Post
 from .meta import login_url, config_id, confirm, get, ConnectError
 from .core import decrypt
 from .media import watermark, render
+from .posts import Edit, view as post_view, new_draft, to_utc
+from PIL import Image
 
 router = Router()
 router.message.filter(F.chat.type == "private")
 
 class Form(StatesGroup):
     brand = State()
+    logo = State()
 
 class Register(BaseMiddleware):
     async def __call__(self, handler, event, data):
@@ -56,6 +59,7 @@ def screen(uid, key):
             rows = [[("📊 Dashboard", "dash"), ("💎 Subscription", "sub")],
                     [("📘 Facebook", "fb"), ("📸 Instagram", "ig")],
                     [("🎬 Video Editor", "video"), ("🎨 Branding", "brand")],
+                    [("🗂 My Posts", "list"), ("✍️ AI Writer", "ai:home")],
                     [("❓ Help", "help")] + ([("🛠 Admin Panel", "admin")] if is_admin(uid) else [])]
             return ("✨ <b>Naija Pulse</b>\nYour social media studio.\n\n📊 <b>Dashboard</b>: your plan and usage\n💎 <b>Subscription</b>: view and request plans\n📘 <b>Facebook</b>: connect your Pages\n📸 <b>Instagram</b>: connect your accounts\n🎬 <b>Video Editor</b>: brand a video\n🎨 <b>Branding</b>: set your watermark\n❓ <b>Help</b>: how it works", kb(*rows, pairs=True))
         if key == "dash":
@@ -83,7 +87,7 @@ def screen(uid, key):
                     "You get back a 9:16 copy with your watermark and balanced audio.", kb(HOME))
         if key == "brand":
             return (f"🎨 <b>Branding</b>\n\nWatermark name: <b>{escape(u.brand or 'Not set')}</b>",
-                    kb([("✏️ Set brand name", "setbrand")], HOME))
+                    kb([("✏️ Set brand name", "setbrand")], [("🖼 Upload logo", "setlogo")], HOME))
         if key == "sub":
             lines = "\n\n".join(f"<b>{p}</b> · {escape(env('PRICE_' + p, 'Price on request'))}\n"
                 f"{PLANS[p][0]} accounts, {PLANS[p][1]} videos per month" for p in ("PRO", "BUSINESS"))
@@ -189,6 +193,21 @@ async def click(q: CallbackQuery, state: FSMContext):
                     db.query(UserToken).filter_by(user_id=uid, platform=platform).delete()
                 db.commit()
         notice, view = "Disconnected", screen(uid, "fb" if platform == "facebook" else "ig")
+    elif data.split(":")[0] in ("list", "post", "to", "now", "del"):
+        text, rows = post_view(uid, data)
+        view = (text, kb(*rows, HOME, pairs=True))
+    elif data.startswith(("cap:", "when:")) or data == "setlogo":
+        if screen(uid, "video")[0].startswith("🔒"):
+            view = screen(uid, "video")
+        elif data == "setlogo":
+            await state.set_state(Form.logo)
+            view = ("🖼 Send your logo as a photo or PNG file.", kb(HOME))
+        else:
+            kind, pid = data.split(":")
+            await state.set_state(Edit.caption if kind == "cap" else Edit.when)
+            await state.update_data(post=pid)
+            view = ("✏️ Type the caption." if kind == "cap" else
+                    "🕒 Type date and time, e.g. <code>2026-12-25 18:30</code> (Lagos time).", kb(HOME))
     elif data.startswith("pick:"):
         _, platform, ext = data.split(":")
         try:
@@ -233,6 +252,58 @@ async def save_brand(m: Message, state: FSMContext):
     await state.clear()
     await send(m, screen(m.from_user.id, "brand"))
 
+@router.message(Form.logo, F.photo | F.document)
+async def save_logo(m: Message, state: FSMContext):
+    with Session() as db:
+        if plan_of(db.get(User, m.from_user.id)) == "FREE": return
+    f = m.photo[-1] if m.photo else m.document
+    folder = DATA / "users" / str(m.from_user.id); folder.mkdir(parents=True, exist_ok=True)
+    try:
+        if (f.file_size or 0) > 5 * 1024 * 1024: raise ValueError
+        raw = folder / "upload.tmp"
+        await m.bot.download(f, destination=raw)
+        with Image.open(raw) as img:
+            img = img.convert("RGBA"); img.thumbnail((300, 300)); img.save(folder / "logo_custom.png")
+        raw.unlink()
+    except Exception:
+        return await m.answer("Send an image under 5 MB.", reply_markup=kb(HOME))
+    await state.clear()
+    await m.answer("✅ Logo saved. It will be used on your next videos.", reply_markup=kb(HOME))
+
+@router.message(Edit.caption, F.text)
+@router.message(Edit.when, F.text)
+async def edit_post(m: Message, state: FSMContext):
+    uid, pid = m.from_user.id, int((await state.get_data())["post"])
+    caption = await state.get_state() == Edit.caption.state
+    try:
+        due = None if caption else to_utc(m.text)
+    except ValueError:
+        return await m.answer("Use a future time like 2026-12-25 18:30.", reply_markup=kb(HOME))
+    with Session() as db:
+        p = db.query(Post).filter_by(id=pid, user_id=uid).first()
+        if p and p.status in ("draft", "scheduled", "failed"):
+            if caption: p.caption = m.text[:2200]
+            elif p.account_id: p.status, p.due, p.attempts = "scheduled", due, 0
+            db.commit()
+    await state.clear()
+    text, rows = post_view(uid, f"post:{pid}")
+    await send(m, (text, kb(*rows, HOME, pairs=True)))
+
+@router.message(Command("broadcast"))
+async def broadcast(m: Message, command: CommandObject):
+    if not is_admin(m.from_user.id): return
+    if not command.args: return await m.answer("Use: /broadcast your message")
+    with Session() as db:
+        ids = [u.id for u in db.query(User).filter_by(banned=False)]
+        db.add(Audit(action=f"broadcast to {len(ids)}")); db.commit()
+    sent = 0
+    for i in ids:
+        try:
+            await m.bot.send_message(i, command.args, reply_markup=kb(HOME)); sent += 1
+        except TelegramAPIError: pass
+        await asyncio.sleep(0.05)
+    await m.answer(f"Sent to {sent} of {len(ids)}.")
+
 @router.message(F.video)
 async def video(m: Message):
     v, uid = m.video, m.from_user.id
@@ -257,15 +328,17 @@ async def video(m: Message):
     await m.answer("⏳ Processing your video...", reply_markup=kb(HOME))
     try:
         await m.bot.download(v, destination=src)
-        watermark(brand, logo)
+        custom = folder / "logo_custom.png"
+        if custom.exists(): logo = custom
+        else: watermark(brand, logo)
         await render(src, logo, out)
-        await m.answer_video(FSInputFile(out), caption="✅ Your branded video", reply_markup=kb(HOME))
+        await m.answer_video(FSInputFile(out), caption="✅ Your branded video", reply_markup=kb(
+            [("📤 Publish or Schedule", f"post:{new_draft(uid, out)}")], HOME))
     except Exception:
         with Session() as db:
             db.get(User, uid).videos -= 1; db.commit()
-        await m.answer("Processing failed. Your quota was not charged.", reply_markup=kb(HOME))
-    finally:
         out.unlink(missing_ok=True)
+        await m.answer("Processing failed. Your quota was not charged.", reply_markup=kb(HOME))
 
 @router.message()
 async def other(m: Message):

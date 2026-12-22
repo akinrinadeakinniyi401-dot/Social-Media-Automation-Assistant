@@ -1,0 +1,64 @@
+from datetime import datetime, timezone
+from html import escape
+from pathlib import Path
+from zoneinfo import ZoneInfo
+from aiogram.fsm.state import State, StatesGroup
+from .config import env
+from .core import plan_of
+from .db import Session, Post, Account, User, now
+
+class Edit(StatesGroup):
+    caption = State()
+    when = State()
+
+def zone(): return ZoneInfo(env("TIMEZONE", "Africa/Lagos"))
+
+def to_utc(text):
+    local = datetime.strptime(text.strip(), "%Y-%m-%d %H:%M").replace(tzinfo=zone())
+    utc = local.astimezone(timezone.utc).replace(tzinfo=None)
+    if utc <= now(): raise ValueError("past")
+    return utc
+
+def new_draft(uid, path):
+    with Session() as db:
+        p = Post(user_id=uid, file=str(path)); db.add(p); db.commit()
+        return p.id
+
+def view(uid, data):
+    """data: list | post:ID | to:ID:ACCOUNT | now:ID | del:ID. Returns (text, button rows)."""
+    action, *args = data.split(":")
+    with Session() as db:
+        if plan_of(db.get(User, uid)) == "FREE":
+            return "🔒 Upgrade to PRO or BUSINESS to publish.", [[("💎 View plans", "sub")]]
+        if action == "list":
+            rows = db.query(Post).filter_by(user_id=uid).order_by(Post.id.desc()).limit(10)
+            buttons = [[(f"#{p.id} · {p.status}", f"post:{p.id}")] for p in rows]
+            return "🗂 <b>My Posts</b>" + ("" if buttons else "\n\nSend a video to create one."), buttons
+        p = db.query(Post).filter_by(id=int(args[0]), user_id=uid).first()
+        if not p: return "Post not found.", []
+        editable = p.status in ("draft", "scheduled", "failed")
+        if action == "to" and editable:
+            a = db.query(Account).filter_by(id=int(args[1]), user_id=uid).first()
+            if a:
+                if p.account_id and p.account_id != a.id:  # separate record per destination
+                    p = Post(user_id=uid, file=p.file, caption=p.caption); db.add(p)
+                p.account_id, p.status, p.due = a.id, "draft", None
+        elif action == "now" and editable and p.account_id:
+            p.status, p.due, p.attempts = "scheduled", now(), 0
+        elif action == "del" and editable:
+            if db.query(Post).filter_by(file=p.file).count() == 1: Path(p.file).unlink(missing_ok=True)
+            db.delete(p); db.commit()
+            return "Deleted.", [[("🗂 My Posts", "list")]]
+        db.commit()
+        a = db.get(Account, p.account_id) if p.account_id else None
+        when = p.due.replace(tzinfo=timezone.utc).astimezone(zone()).strftime("%d %b %H:%M") if p.due else "not set"
+        text = (f"📝 <b>Post #{p.id}</b> ({p.status})\n\nTo: {escape(a.platform + ': ' + a.name) if a else 'choose below'}"
+                f"\nWhen: {when}\nCaption: {escape(p.caption[:500]) or 'none'}")
+        if p.status not in ("draft", "scheduled", "failed"):
+            return text, [[("🔄 Refresh", f"post:{p.id}")]]
+        buttons = [[(f"{'📘' if x.platform == 'facebook' else '📸'} {x.name[:30]}", f"to:{p.id}:{x.id}")]
+                   for x in db.query(Account).filter_by(user_id=uid)]
+        buttons.append([("✏️ Edit caption", f"cap:{p.id}")])
+        if a: buttons.append([("🚀 Publish now", f"now:{p.id}"), ("🕒 Schedule", f"when:{p.id}")])
+        buttons.append([("🗑 Delete", f"del:{p.id}")])
+        return text, buttons
