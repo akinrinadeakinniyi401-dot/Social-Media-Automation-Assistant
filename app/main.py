@@ -1,11 +1,11 @@
 import asyncio, logging, re
 from contextlib import asynccontextmanager
 from aiogram import Bot, Dispatcher
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
 from .bot import router, setup, kb, HOME
 from .config import env
-from .core import use_state, StateUsed
+from .core import use_state, StateUsed, fingerprint, why_rejected
 from .db import Session
 from .meta import fetch, save_pending, ConnectError
 
@@ -37,14 +37,16 @@ def health(): return {"ok": True}
 def page(text, status=200): return HTMLResponse(f"<h2>{text}</h2>", status)
 
 @app.get("/oauth/meta/callback")
-async def callback(code: str = "", state: str = "", error: str = ""):
+async def callback(request: Request, code: str = "", state: str = "", error: str = ""):
     try:
         with Session() as db:
             uid, platform = use_state(db, state)
     except StateUsed:
         return page("This link was already used. Check Telegram.")
     except Exception:
-        logging.exception("OAuth state rejected")
+        logging.exception("OAuth state rejected: reason=%s fp=%s length=%d has_code=%s params=%s agent=%s",
+                          why_rejected(state), fingerprint(state), len(state), bool(code),
+                          sorted(request.query_params.keys()), request.headers.get("user-agent", "")[:80])
         return page("Invalid or expired link. Start again in Telegram.", 400)
     try:
         if error or not code:

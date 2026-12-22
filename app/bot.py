@@ -36,10 +36,10 @@ router.callback_query.outer_middleware(Register())
 
 def is_admin(uid): return str(uid) == env("ADMIN_TELEGRAM_ID")
 
-def kb(*rows):
+def kb(*rows, pairs=False):
     """Each button is (label, callback_data or https URL)."""
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-        text=t, **({"url": d} if d.startswith("https://") else {"callback_data": d})) for t, d in [button]] for row in rows for button in row])
+        text=t, **({"url": d} if d.startswith("https://") else {"callback_data": d})) for t, d in group] for group in (rows if pairs else [[x] for row in rows for x in row])])
 
 HOME = [("⬅️ Back to Menu", "menu")]
 PAID = {"fb", "ig", "video", "brand"}
@@ -55,9 +55,9 @@ def screen(uid, key):
         if key == "menu":
             rows = [[("📊 Dashboard", "dash"), ("💎 Subscription", "sub")],
                     [("📘 Facebook", "fb"), ("📸 Instagram", "ig")],
-                    [("🎬 Video Editor", "video"), ("🎨 Branding", "brand")], [("❓ Help", "help")]]
-            if is_admin(uid): rows.append([("🛠 Admin Panel", "admin")])
-            return ("✨ <b>Naija Pulse</b>\nYour social media studio.\n\n📊 <b>Dashboard</b>: your plan and usage\n💎 <b>Subscription</b>: view and request plans\n📘 <b>Facebook</b>: connect your Pages\n📸 <b>Instagram</b>: connect your accounts\n🎬 <b>Video Editor</b>: brand a video\n🎨 <b>Branding</b>: set your watermark\n❓ <b>Help</b>: how it works", kb(*rows))
+                    [("🎬 Video Editor", "video"), ("🎨 Branding", "brand")],
+                    [("❓ Help", "help")] + ([("🛠 Admin Panel", "admin")] if is_admin(uid) else [])]
+            return ("✨ <b>Naija Pulse</b>\nYour social media studio.\n\n📊 <b>Dashboard</b>: your plan and usage\n💎 <b>Subscription</b>: view and request plans\n📘 <b>Facebook</b>: connect your Pages\n📸 <b>Instagram</b>: connect your accounts\n🎬 <b>Video Editor</b>: brand a video\n🎨 <b>Branding</b>: set your watermark\n❓ <b>Help</b>: how it works", kb(*rows, pairs=True))
         if key == "dash":
             fb = sum(a.platform == "facebook" for a in accs)
             expiry = u.expires.strftime("%d %b %Y") if plan != "FREE" else "No active subscription"

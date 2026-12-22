@@ -1,10 +1,12 @@
-import json
+import json, logging
 from datetime import timedelta
 from urllib.parse import urlencode
 import httpx
 from .config import env, PLANS
 from .core import encrypt, box, plan_of
 from .db import Account, User, UserToken, Pending, InstagramGrant, now
+
+log = logging.getLogger(__name__)
 
 REQUIRED = {"facebook": {"pages_show_list", "pages_read_engagement", "pages_manage_posts"},
             "instagram": {"instagram_basic", "instagram_content_publish"}}
@@ -86,11 +88,37 @@ async def fetch_facebook(code):
              if p["status"] == "granted"}
     if missing := REQUIRED["facebook"] - perms:
         raise ConnectError("Missing permissions: " + ", ".join(sorted(missing)))
-    pages = await get("me/accounts", access_token=token, limit=100, fields="id,name,access_token")
-    items = [{"id": p["id"], "name": p["name"], "token": p["access_token"]} for p in pages.get("data", [])]
-    if not items:
-        raise ConnectError("No Facebook Page found.")
+    items = await discover_pages(token)
     return items, sorted(perms), long.get("expires_in"), token
+
+async def discover_pages(token):
+    """Union of /me/accounts and the Page ids granted on the consent screen."""
+    app_token = f"{env('META_APP_ID')}|{env('META_APP_SECRET')}"
+    info = (await get("debug_token", input_token=token, access_token=app_token)).get("data", {})
+    granted = {i for g in info.get("granular_scopes", []) if g.get("scope") == "pages_show_list"
+               for i in g.get("target_ids", [])}
+    found, page = {}, {"limit": 100}
+    while True:
+        r = await get("me/accounts", access_token=token, fields="id,name,access_token", **page)
+        found.update({p["id"]: p for p in r.get("data", [])})
+        paging = r.get("paging", {})
+        if not paging.get("next"):
+            break
+        page["after"] = paging["cursors"]["after"]
+    listed, failed = len(found), []
+    for pid in granted - set(found):
+        try:
+            found[pid] = await get(pid, fields="id,name,access_token", access_token=token)
+        except ConnectError as e:
+            failed.append(str(e))
+    items = [{"id": p["id"], "name": p["name"], "token": p["access_token"]} for p in found.values()
+             if p.get("access_token") and (not granted or p["id"] in granted)]
+    log.info("Facebook discovery: token_type=%s listed=%d granted=%d usable=%d errors=%s",
+             info.get("type"), listed, len(granted), len(items), failed[:3])
+    if not items:
+        raise ConnectError(f"No usable Page (listed {listed}, selected {len(granted)}). If the Page belongs to a "
+                           "business portfolio, add business_management to the Facebook configuration.")
+    return items
 
 def save_pending(db, uid, platform, result):
     db.merge(Pending(user_id=uid, platform=platform, data=encrypt(json.dumps(result))))
