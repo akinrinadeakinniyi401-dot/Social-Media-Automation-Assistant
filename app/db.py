@@ -41,6 +41,19 @@ class UserToken(Base):
     token: Mapped[str] = mapped_column(String(2000))
     expires: Mapped[datetime | None]
 
+class Pending(Base):
+    __tablename__ = "pending"
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    platform: Mapped[str] = mapped_column(String(10), primary_key=True)
+    data: Mapped[str] = mapped_column(String)
+
+class InstagramGrant(Base):
+    __tablename__ = "instagram_grants"
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    external_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    business_id: Mapped[str] = mapped_column(String(64))
+    config_id: Mapped[str] = mapped_column(String(64))
+
 class UsedState(Base):
     __tablename__ = "used_states"
     nonce: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -55,5 +68,5 @@ url = env("DATABASE_URL") or f"sqlite:///{DATA}/database/app.db"
 if url.startswith("sqlite:///"):
     from pathlib import Path
     Path(url[10:]).parent.mkdir(parents=True, exist_ok=True)
-engine = create_engine(url)
+engine = create_engine(url, hide_parameters=True)
 Session = sessionmaker(engine, expire_on_commit=False)

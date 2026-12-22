@@ -17,14 +17,19 @@ Not built: publishing, scheduling, AI content, uniqueness engine, news sourcing,
      Keep a copy; changing it makes stored tokens unreadable.
    - Optional limits: `PLAN_FREE=accounts,videos_per_month,storage_MB` (also PLAN_PRO, PLAN_BUSINESS)
 
-## Meta
-- Create a Business app, add Facebook Login for Business, create a configuration and copy its ID.
-- Permissions: pages_show_list, pages_read_engagement, pages_manage_posts, instagram_basic,
-  instagram_content_publish, business_management (if Pages sit in a business portfolio).
-- Add META_REDIRECT_URI under Valid OAuth Redirect URIs.
-- Instagram must be a professional account linked to a Facebook Page.
-- Customers without a role on your app need App Review (Advanced Access) and business verification.
-- Check META_GRAPH_VERSION against Meta's current version.
+## Meta and Render variables
+```
+META_APP_ID=
+META_APP_SECRET=
+META_REDIRECT_URI=https://social-media-automation-assistant.onrender.com/oauth/meta/callback
+META_CONFIGURATION_ID_INSTAGRAM=1821014925621267
+META_CONFIGURATION_ID_FACEBOOK=   # a different configuration
+META_GRAPH_VERSION=v26.0
+```
+- Instagram: Unified Login, System-user access token, instagram_basic and instagram_content_publish.
+- Facebook: User access token; pages_show_list, pages_read_engagement, pages_manage_posts
+  (business_management only if portfolio Pages do not appear).
+- Customers need Advanced Access (App Review) and Live mode. Instagram needs a business portfolio.
 
 ## Admin
 Send /admin, or press Admin Panel in the menu.

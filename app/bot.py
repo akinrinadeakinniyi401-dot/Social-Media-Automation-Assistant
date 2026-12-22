@@ -9,8 +9,9 @@ from aiogram.types import (Message, CallbackQuery, FSInputFile, InlineKeyboardMa
     BotCommand, BotCommandScopeChat)
 from .config import env, DATA, PLANS
 from .core import make_state, plan_of, set_plan, take_video
-from .db import Session, User, Account, UserToken, Audit
-from .meta import login_url
+from .db import Session, User, Account, UserToken, InstagramGrant, Audit
+from .meta import login_url, config_id, confirm, get, ConnectError
+from .core import decrypt
 from .media import watermark, render
 
 router = Router()
@@ -38,7 +39,7 @@ def is_admin(uid): return str(uid) == env("ADMIN_TELEGRAM_ID")
 def kb(*rows):
     """Each button is (label, callback_data or https URL)."""
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-        text=t, **({"url": d} if d.startswith("https://") else {"callback_data": d})) for t, d in row] for row in rows])
+        text=t, **({"url": d} if d.startswith("https://") else {"callback_data": d})) for t, d in [button]] for row in rows for button in row])
 
 HOME = [("⬅️ Back to Menu", "menu")]
 PAID = {"fb", "ig", "video", "brand"}
@@ -56,7 +57,7 @@ def screen(uid, key):
                     [("📘 Facebook", "fb"), ("📸 Instagram", "ig")],
                     [("🎬 Video Editor", "video"), ("🎨 Branding", "brand")], [("❓ Help", "help")]]
             if is_admin(uid): rows.append([("🛠 Admin Panel", "admin")])
-            return ("✨ <b>Naija Pulse</b>\nYour social media studio.\n\nChoose an option:", kb(*rows))
+            return ("✨ <b>Naija Pulse</b>\nYour social media studio.\n\n📊 <b>Dashboard</b>: your plan and usage\n💎 <b>Subscription</b>: view and request plans\n📘 <b>Facebook</b>: connect your Pages\n📸 <b>Instagram</b>: connect your accounts\n🎬 <b>Video Editor</b>: brand a video\n🎨 <b>Branding</b>: set your watermark\n❓ <b>Help</b>: how it works", kb(*rows))
         if key == "dash":
             fb = sum(a.platform == "facebook" for a in accs)
             expiry = u.expires.strftime("%d %b %Y") if plan != "FREE" else "No active subscription"
@@ -69,8 +70,11 @@ def screen(uid, key):
         if key in ("fb", "ig"):
             platform, title = ("facebook", "Facebook") if key == "fb" else ("instagram", "Instagram")
             mine = [a for a in accs if a.platform == platform]
-            listing = "\n".join(f"✅ {escape(a.name)}" for a in mine) or "Nothing connected yet."
-            rows = [[(f"➕ Connect {title}", login_url(make_state(uid, platform), platform))]]
+            listing = "\n".join(f"{'✅' if a.status == 'connected' else '⚠️'} {escape(a.name)} ({a.status})" for a in mine) or "Nothing connected yet."
+            ready = config_id(platform)
+            if not ready: listing += "\n\n⚠️ This connection is not set up yet. Contact the admin."
+            rows = [[(f"➕ Connect {title}", login_url(make_state(uid, platform), platform))]] if ready else []
+            rows += [[(f"🔍 Check {a.name[:30]}", f"check:{a.id}")] for a in mine]
             rows += [[(f"❌ Disconnect {a.name[:30]}", f"disc:{a.id}")] for a in mine]
             return (f"🔗 <b>{title} accounts</b>\n\n{listing}\n\n<i>The connect link expires in 10 minutes.</i>",
                     kb(*rows, HOME))
@@ -178,11 +182,34 @@ async def click(q: CallbackQuery, state: FSMContext):
             a = db.query(Account).filter_by(id=int(data[5:]), user_id=uid).first()
             platform = a.platform if a else "facebook"
             if a:
+                if platform == "instagram":
+                    db.query(InstagramGrant).filter_by(user_id=uid, external_id=a.external_id).delete()
                 db.delete(a); db.flush()
                 if not db.query(Account).filter_by(user_id=uid, platform=platform).count():
                     db.query(UserToken).filter_by(user_id=uid, platform=platform).delete()
                 db.commit()
         notice, view = "Disconnected", screen(uid, "fb" if platform == "facebook" else "ig")
+    elif data.startswith("pick:"):
+        _, platform, ext = data.split(":")
+        try:
+            with Session() as db:
+                await confirm(db, uid, platform, ext)
+            notice = "Connected and verified"
+        except ConnectError as e:
+            notice = str(e)[:190]
+        view = screen(uid, "fb" if platform == "facebook" else "ig")
+    elif data.startswith("check:"):
+        with Session() as db:
+            a = db.query(Account).filter_by(id=int(data[6:]), user_id=uid).first()
+            platform = a.platform if a else "facebook"
+            if a:
+                try:
+                    await get(a.external_id, fields="id", access_token=decrypt(a.token))
+                    a.status, notice = "connected", "Connection is working"
+                except ConnectError:
+                    a.status, notice = "reconnect needed", "Please reconnect this account"
+                db.commit()
+        view = screen(uid, "fb" if platform == "facebook" else "ig")
     elif data == "setbrand" and screen(uid, "brand")[0].startswith("🎨"):
         await state.set_state(Form.brand)
         view = ("✏️ Type your brand name (up to 40 characters).", kb(HOME))
@@ -227,7 +254,7 @@ async def video(m: Message):
         db.commit()
     key = uuid.uuid4().hex
     src, out, logo = folder / f"{key}.mp4", folder / f"{key}_out.mp4", folder / "logo.png"
-    await m.answer("⏳ Processing your video...")
+    await m.answer("⏳ Processing your video...", reply_markup=kb(HOME))
     try:
         await m.bot.download(v, destination=src)
         watermark(brand, logo)

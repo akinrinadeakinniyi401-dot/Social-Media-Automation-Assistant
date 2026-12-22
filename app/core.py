@@ -10,6 +10,8 @@ def box():
 def encrypt(s): return box().encrypt(s.encode()).decode()
 def decrypt(s): return box().decrypt(s.encode()).decode()
 
+class StateUsed(ValueError): pass
+
 def make_state(uid, platform):
     return encrypt(json.dumps({"u": uid, "p": platform, "n": secrets.token_hex(16)}))
 
@@ -17,7 +19,7 @@ def use_state(db, state):
     """Valid for 10 minutes, once."""
     d = json.loads(box().decrypt(state.encode(), ttl=600))
     if db.get(UsedState, d["n"]):
-        raise ValueError("state already used")
+        raise StateUsed()
     db.add(UsedState(nonce=d["n"])); db.commit()
     return d["u"], d["p"]
 

@@ -1,16 +1,23 @@
-import asyncio, html, logging
+import asyncio, logging, re
 from contextlib import asynccontextmanager
 from aiogram import Bot, Dispatcher
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from .bot import router, setup, kb, HOME
 from .config import env
-from .core import use_state
+from .core import use_state, StateUsed
 from .db import Session
-from .meta import fetch_accounts, save_accounts
+from .meta import fetch, save_pending, ConnectError
+
+class Redact(logging.Formatter):
+    def format(self, record):
+        return re.sub(r"(access_token|input_token|client_secret|fb_exchange_token|code|state)=[^&\s'\"]+",
+                      r"\1=***", super().format(record))
 
 logging.basicConfig(level=logging.INFO)
-logging.getLogger("httpx").setLevel(logging.WARNING)  # URLs contain tokens
+for h in logging.getLogger().handlers:
+    h.setFormatter(Redact("%(levelname)s:%(name)s:%(message)s"))
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 @asynccontextmanager
 async def lifespan(app):
@@ -27,18 +34,30 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 @app.get("/health")
 def health(): return {"ok": True}
 
-@app.get("/oauth/meta/callback", response_class=HTMLResponse)
-async def callback(code: str = "", state: str = ""):
+def page(text, status=200): return HTMLResponse(f"<h2>{text}</h2>", status)
+
+@app.get("/oauth/meta/callback")
+async def callback(code: str = "", state: str = "", error: str = ""):
     try:
         with Session() as db:
             uid, platform = use_state(db, state)
-        pages, perms, expires, token = await fetch_accounts(code)
+    except StateUsed:
+        return page("This link was already used. Check Telegram.")
+    except Exception:
+        logging.exception("OAuth state rejected")
+        return page("Invalid or expired link. Start again in Telegram.", 400)
+    try:
+        if error or not code:
+            raise ConnectError("Authorization was cancelled or refused.")
+        result = await fetch(code, platform)
         with Session() as db:
-            saved, skipped = save_accounts(db, uid, platform, pages, perms, expires, token)
+            save_pending(db, uid, platform, result)
     except Exception as e:
-        logging.warning("OAuth failed: %s", type(e).__name__)
-        return HTMLResponse("Connection failed. Open the bot and request a new link.", 400)
-    text = "Connected:\n" + "\n".join(saved) if saved else "Nothing connected. Check your plan and that you selected an eligible account."
-    if skipped: text += f"\n{skipped} skipped: plan account limit."
-    await app.state.bot.send_message(uid, text, reply_markup=kb(HOME))
-    return html.escape("Done. Return to Telegram.")
+        logging.exception("%s connection failed for user %s", platform, uid)
+        reason = str(e) if isinstance(e, ConnectError) else "Unexpected error. Please try again."
+        await app.state.bot.send_message(uid, f"❌ Not connected. {reason}", reply_markup=kb(HOME))
+        return page("Not connected. See Telegram for the reason.", 400)
+    rows = [[(f"✅ Connect {i['name'][:40]}", f"pick:{platform}:{i['id']}")] for i in result[0][:30]]
+    await app.state.bot.send_message(uid, f"Choose the {platform.title()} account to connect:",
+                                     reply_markup=kb(*rows, HOME))
+    return page("Almost done. Return to Telegram and choose your account.")

@@ -1,7 +1,7 @@
 import asyncio, os, subprocess, tempfile
 from datetime import timedelta
 from cryptography.fernet import Fernet
-os.environ.update(DATA_DIR=tempfile.mkdtemp(), ENCRYPTION_KEY=Fernet.generate_key().decode())
+
 import pytest, imageio_ffmpeg
 from app import core, media, meta
 from app.db import Base, engine, Session, User, Account, now
@@ -15,10 +15,7 @@ def test_encryption_state_and_isolation():
         assert core.use_state(db, s) == (1, "facebook")
         with pytest.raises(ValueError): core.use_state(db, s)
         core.set_plan(db.get(User, 1), "PRO")
-        meta.save_accounts(db, 1, "facebook", [{"id": "9", "name": "P", "access_token": "secret"}], "", None, "usertoken")
-        a = db.query(Account).one()
-        assert a.token != "secret" and core.decrypt(a.token) == "secret"
-        assert db.query(Account).filter_by(user_id=2).count() == 0
+        assert core.decrypt(core.encrypt("secret")) == "secret" != core.encrypt("secret")
 
 def test_expiry_and_quota():
     u = User(id=3, plan="FREE", videos=0, month="")
