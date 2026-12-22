@@ -1,0 +1,52 @@
+from datetime import datetime, timezone
+from sqlalchemy import create_engine, String, BigInteger, UniqueConstraint
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+from .config import env, DATA
+
+def now():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+class Base(DeclarativeBase): pass
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    username: Mapped[str] = mapped_column(String(64), default="")
+    brand: Mapped[str] = mapped_column(String(40), default="")
+    plan: Mapped[str] = mapped_column(String(10), default="FREE")
+    expires: Mapped[datetime | None]
+    requested: Mapped[str] = mapped_column(String(10), default="")
+    banned: Mapped[bool] = mapped_column(default=False)
+    videos: Mapped[int] = mapped_column(default=0)
+    month: Mapped[str] = mapped_column(String(7), default="")
+
+class Account(Base):
+    __tablename__ = "accounts"
+    __table_args__ = (UniqueConstraint("user_id", "platform", "external_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    platform: Mapped[str] = mapped_column(String(10))
+    external_id: Mapped[str] = mapped_column(String(64))
+    name: Mapped[str] = mapped_column(String(200))
+    token: Mapped[str] = mapped_column(String(2000))
+    permissions: Mapped[str] = mapped_column(String(1000), default="")
+    expires: Mapped[datetime | None]
+    status: Mapped[str] = mapped_column(String(20), default="connected")
+    checked: Mapped[datetime] = mapped_column(default=now)
+
+class UsedState(Base):
+    __tablename__ = "used_states"
+    nonce: Mapped[str] = mapped_column(String(64), primary_key=True)
+
+class Audit(Base):
+    __tablename__ = "audit"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    at: Mapped[datetime] = mapped_column(default=now)
+    action: Mapped[str] = mapped_column(String(300))
+
+url = env("DATABASE_URL") or f"sqlite:///{DATA}/database/app.db"
+if url.startswith("sqlite:///"):
+    from pathlib import Path
+    Path(url[10:]).parent.mkdir(parents=True, exist_ok=True)
+engine = create_engine(url)
+Session = sessionmaker(engine, expire_on_commit=False)
