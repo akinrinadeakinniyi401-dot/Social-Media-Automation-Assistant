@@ -58,8 +58,13 @@ def view(uid, data):
             return text, [[("🔄 Refresh", f"post:{p.id}")]]
         buttons = [[(f"{'📘' if x.platform == 'facebook' else '📸'} {x.name[:30]}", f"to:{p.id}:{x.id}")]
                    for x in db.query(Account).filter_by(user_id=uid) if p.file or x.platform == "facebook"]
+        if not p.file:
+            text += "\n\nInstagram needs an image or video. Add one to post there."
+            buttons.append([("🖼 Add image", f"attach:{p.id}:image"), ("🎬 Add video", f"attach:{p.id}:video")])
+        unverified = Path(p.file).name.startswith("news_")
+        if unverified: text += "\n\n⚠️ Copyright status unverified – do not publish automatically."
         if p.file: buttons.append([("👁 Preview media", f"show:{p.id}")])
         buttons.append([("✏️ Edit caption", f"cap:{p.id}")])
-        if a: buttons.append([("🚀 Publish now", f"now:{p.id}"), ("🕒 Schedule", f"when:{p.id}")])
+        if a: buttons.append([("🚀 Publish now", f"now:{p.id}")] + ([] if unverified else [("🕒 Schedule", f"when:{p.id}")]))
         buttons.append([("🗑 Delete", f"del:{p.id}")])
         return text, buttons

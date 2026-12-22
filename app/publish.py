@@ -1,4 +1,4 @@
-import asyncio, logging, sqlite3
+import asyncio, logging, re, sqlite3
 from datetime import timedelta
 from pathlib import Path
 import httpx
@@ -7,68 +7,85 @@ from .config import DATA, env
 from .core import decrypt, encrypt, plan_of
 from .db import Session, Post, Account, User, engine, now
 from .meta import version
+from .sources import clean
+
+log = logging.getLogger(__name__)
 
 GRAPH = "https://graph.facebook.com"
 
-async def call(c, method, url, **kw):
+class MetaError(RuntimeError): pass
+
+async def call(c, method, url, stage="publish", **kw):
     r = await c.request(method, url, **kw)
-    body = r.json()
-    if r.status_code != 200 or "error" in body:
-        msg = body.get("error", body.get("debug_info", {})).get("message", r.status_code)
-        raise RuntimeError(f"Meta: {str(msg)[:200]}")
+    try: body = r.json()
+    except ValueError: body = {}
+    if r.status_code != 200 or "error" in body or "debug_info" in body:
+        e = body.get("error") or body.get("debug_info") or {}
+        log.warning("Meta stage=%s http=%s code=%s subcode=%s message=%s", stage, r.status_code,
+                    e.get("code"), e.get("error_subcode"), str(e.get("message"))[:300])
+        raise MetaError(f"Meta rejected the {stage} step ({e.get('code', r.status_code)}): "
+                        f"{str(e.get('error_user_msg') or e.get('message', 'no details'))[:200]}")
     return body
+
+def need(body, key, stage):
+    if key not in body:
+        log.warning("Meta stage=%s reply lacks '%s'; keys=%s", stage, key, sorted(body))
+        raise MetaError(f"Meta's {stage} reply had no '{key}'.")
+    return body[key]
 
 def media_url(path):
     """Short-lived encrypted link so Instagram can download one image."""
     u = urlparse(env("META_REDIRECT_URI"))
     return f"{u.scheme}://{u.netloc}/media/{encrypt(str(path))}"
 
-async def wait_for(c, url, token, read, good, bad):
+async def wait_for(c, url, token, field, good, bad):
     for _ in range(30):
-        state = read(await call(c, "GET", url, params={"access_token": token}))
+        # fields must be in params: httpx replaces any query string already in the URL
+        body = await call(c, "GET", url, "status check", params={"access_token": token, "fields": field})
+        state = need(body, field, "status check")
+        if field == "status": state = need(state, "video_status", "status check")
         if state == good: return
-        if state in bad: raise RuntimeError(f"Meta processing {state}")
+        if state in bad: raise MetaError(f"Meta could not process the media ({state}).")
         await asyncio.sleep(10)
-    raise RuntimeError("Meta is still processing")
+    raise MetaError("Meta is still processing the media.")
 
-async def upload(c, platform, ext, token, path, caption, sending):
+async def upload(c, platform, ext, token, path, caption, sending, container=lambda i: None):
     """sending() is called just before the step that can make the post public."""
     base = f"{GRAPH}/{version()}"
-    if not path:
-        if platform != "facebook": raise PermissionError("Instagram needs an image or video")
-        sending()
-        return (await call(c, "POST", f"{base}/{ext}/feed", data={"access_token": token, "message": caption}))["id"]
-    if path.endswith(".jpg"):
-        if platform == "facebook":
-            sending()
-            with open(path, "rb") as f:
-                return (await call(c, "POST", f"{base}/{ext}/photos", files={"source": f},
-                                   data={"access_token": token, "caption": caption}))["id"]
-        box = (await call(c, "POST", f"{base}/{ext}/media", data={"access_token": token, "caption": caption,
-                          "image_url": media_url(path)}))["id"]
-        await wait_for(c, f"{base}/{box}?fields=status_code", token,
-                       lambda b: b["status_code"], "FINISHED", {"ERROR", "EXPIRED"})
-        sending()
-        return (await call(c, "POST", f"{base}/{ext}/media_publish",
-                           data={"access_token": token, "creation_id": box}))["id"]
+    if not (ext.isdigit() and token): raise PermissionError("Account details are incomplete. Reconnect it")
+    if path and not (path.endswith((".jpg", ".mp4")) and Path(path).is_file()):
+        raise PermissionError("The media file is missing or unsupported")
+    async def post(url, stage, key="id", **kw):
+        return need(await call(c, "POST", url, stage, **kw), key, stage)
+    auth = {"access_token": token}
     if platform == "facebook":
         sending()
+        if not path:
+            return await post(f"{base}/{ext}/feed", "text post", data={**auth, "message": caption})
+        kind, field = ("photos", "caption") if path.endswith(".jpg") else ("videos", "description")
         with open(path, "rb") as f:
-            vid = (await call(c, "POST", f"{base}/{ext}/videos", files={"source": f},
-                              data={"access_token": token, "description": caption}))["id"]
-        await wait_for(c, f"{base}/{vid}?fields=status", token,
-                       lambda b: b["status"]["video_status"], "ready", {"error", "expired"})
+            vid = await post(f"{base}/{ext}/{kind}", "upload", files={"source": f}, data={**auth, field: caption})
+        if kind == "videos":
+            await wait_for(c, f"{base}/{vid}", token, "status", "ready", {"error", "expired"})
         return vid
-    box = (await call(c, "POST", f"{base}/{ext}/media", data={"access_token": token, "caption": caption,
-                      "media_type": "REELS", "upload_type": "resumable"}))["id"]
-    data = Path(path).read_bytes()
-    await call(c, "POST", f"https://rupload.facebook.com/ig-api-upload/{version()}/{box}", content=data,
-               headers={"Authorization": f"OAuth {token}", "offset": "0", "file_size": str(len(data))})
-    await wait_for(c, f"{base}/{box}?fields=status_code", token,
-                   lambda b: b["status_code"], "FINISHED", {"ERROR", "EXPIRED"})
+    if not path: raise PermissionError("Instagram needs an image or video")
+    if len(re.findall(r"#\w+", caption)) > 30: raise PermissionError("Instagram allows at most 30 hashtags")
+    info = await call(c, "GET", f"{base}/debug_token", "permission check", params={
+        "input_token": token, "access_token": f"{env('META_APP_ID')}|{env('META_APP_SECRET')}"})
+    if "instagram_content_publish" not in info.get("data", {}).get("scopes", []):
+        raise PermissionError("Missing instagram_content_publish. Reconnect Instagram")
+    media = ({"image_url": media_url(path)} if path.endswith(".jpg") else
+             {"media_type": "REELS", "upload_type": "resumable"})
+    box = await post(f"{base}/{ext}/media", "container", data={**auth, "caption": caption, **media})
+    container(box)
+    if "upload_type" in media:
+        data = Path(path).read_bytes()
+        await call(c, "POST", f"https://rupload.facebook.com/ig-api-upload/{version()}/{box}", "video upload",
+                   content=data, headers={"Authorization": f"OAuth {token}", "offset": "0",
+                                          "file_size": str(len(data))})
+    await wait_for(c, f"{base}/{box}", token, "status_code", "FINISHED", {"ERROR", "EXPIRED"})
     sending()
-    return (await call(c, "POST", f"{base}/{ext}/media_publish",
-                       data={"access_token": token, "creation_id": box}))["id"]
+    return await post(f"{base}/{ext}/media_publish", "publish", data={**auth, "creation_id": box})
 
 async def publish(post_id):
     with Session() as db:
@@ -84,10 +101,11 @@ async def publish(post_id):
                 raise PermissionError("Account disconnected or subscription expired")
             async with httpx.AsyncClient(timeout=300) as c:
                 p.external_id = await upload(c, a.platform, a.external_id, decrypt(a.token), p.file,
-                                             p.caption, lambda: sent.append(1))
+                                             clean(p.caption), lambda: sent.append(1),
+                                             lambda box: (setattr(p, "external_id", box), db.commit()))
             p.status, note = "published", f"✅ Post #{p.id} published to {a.name}."
         except Exception as e:
-            logging.warning("Publish %s failed: %s", p.id, type(e).__name__)
+            log.exception("Publish %s failed", p.id)
             reason = str(e) if isinstance(e, (RuntimeError, PermissionError)) else type(e).__name__
             p.attempts += 1
             if not sent and p.attempts < 3 and not isinstance(e, PermissionError):

@@ -10,6 +10,7 @@ from .config import DATA
 from .media import prepare_image
 from .posts import new_draft
 from .web import article, news_image
+from .sources import source_url, delete_article, clean
 from .content import CATEGORIES, write, headlines
 from .db import Session, Article, Style, Feed
 
@@ -40,6 +41,12 @@ async def produce(m, uid, source, link=""):
 def post_types(aid):
     return [[("📝 Text post", f"ai:make:{aid}:text"), ("🖼 Image post", f"ai:make:{aid}:image")],
             [("🎬 Video post", f"ai:make:{aid}:video"), ("📰 News image", f"ai:pic:{aid}")]]
+
+async def list_saved(m, uid):
+    with Session() as db:
+        rows = db.query(Article).filter_by(user_id=uid).order_by(Article.id.desc()).limit(8)
+        buttons = [[(a.headline[:28], f"ai:open:{a.id}"), ("🗑 Delete", f"ai:ask:{a.id}")] for a in rows]
+    await show(m, "📚 <b>Saved articles</b>" + ("" if buttons else "\n\nNone."), *buttons, BACK)
 
 @router.callback_query(F.data.startswith("ai:"))
 async def click(q: CallbackQuery, state: FSMContext):
@@ -72,26 +79,30 @@ async def click(q: CallbackQuery, state: FSMContext):
             x = items[int(parts[2])]
             text, _ = await article(x["link"])
             await produce(m, uid, x["title"] + "\n" + x["summary"] + "\n" + text, x["link"])
+    elif action in ("ask", "del"):
+        aid = int(parts[2])
+        if action == "ask":
+            return await show(m, "Delete this article? This can't be undone.",
+                              [("🗑 Yes, delete", f"ai:del:{aid}"), ("Cancel", "ai:saved")])
+        delete_article(uid, aid)
+        return await list_saved(m, uid)
     elif action == "saved":
-        with Session() as db:
-            rows = db.query(Article).filter_by(user_id=uid).order_by(Article.id.desc()).limit(8)
-            buttons = [[(a.headline[:40], f"ai:open:{a.id}")] for a in rows]
-        await show(m, "📚 <b>Saved articles</b>", *buttons, BACK)
+        await list_saved(m, uid)
     else:
         with Session() as db:
             a = db.query(Article).filter_by(id=int(parts[2]), user_id=uid).first()
         if not a: return
-        link = (re.findall(r"Source: (\S+)", a.caption) or [""])[0]
+        link = source_url(uid, a.id)
         folder = DATA / "users" / str(uid); folder.mkdir(parents=True, exist_ok=True)
         if action == "open":
-            await show(m, escape(a.caption[:3500]), *post_types(a.id), BACK)
+            await show(m, escape(clean(a.caption)[:3500]), *post_types(a.id), [("🗑 Delete", f"ai:ask:{a.id}")], BACK)
         elif action == "pic":
             path = folder / f"news_{a.id}.jpg"
             if not link or not await news_image(link, path):
                 return await show(m, "No usable image was found for this story. Upload your own with Image post.",
                                   *post_types(a.id))
-            await m.answer_photo(FSInputFile(path), caption="Image from the source article. It may be copyrighted: "
-                "use it only if the publisher's terms or permission allow.",
+            await m.answer_photo(FSInputFile(path), caption="⚠️ Copyright status unverified – do not publish automatically. "
+                "Use it only if you have the publisher's permission.",
                 reply_markup=kb([("✅ I have permission, use it", f"ai:usepic:{a.id}")], HOME))
         elif action == "usepic":
             path = folder / f"news_{a.id}.jpg"

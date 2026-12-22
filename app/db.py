@@ -86,6 +86,11 @@ class Feed(Base):
     url: Mapped[str] = mapped_column(String(500), primary_key=True)
     category: Mapped[str] = mapped_column(String(20))
 
+class Source(Base):
+    __tablename__ = "article_sources"
+    article_id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    url: Mapped[str] = mapped_column(String(1000))
+
 class UsedState(Base):
     __tablename__ = "used_states"
     nonce: Mapped[str] = mapped_column(String(64), primary_key=True)

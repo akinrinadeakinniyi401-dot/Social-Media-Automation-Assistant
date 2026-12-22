@@ -198,6 +198,16 @@ async def click(q: CallbackQuery, state: FSMContext):
                     db.query(UserToken).filter_by(user_id=uid, platform=platform).delete()
                 db.commit()
         notice, view = "Disconnected", screen(uid, "fb" if platform == "facebook" else "ig")
+    elif data.startswith("attach:"):
+        _, pid, kind = data.split(":")
+        with Session() as db:
+            p = db.query(Post).filter_by(id=int(pid), user_id=uid).first()
+        if p and screen(uid, "video")[0].startswith("🎬"):
+            await state.set_state(Upload.image if kind == "image" else None)
+            await state.update_data(caption=p.caption)
+            view = (f"Send the {'photo' if kind == 'image' else 'video (3 seconds or more)'} now.", kb(HOME))
+        else:
+            view = screen(uid, "video")
     elif data.startswith("show:"):
         with Session() as db:
             p = db.query(Post).filter_by(id=int(data[5:]), user_id=uid).first()
@@ -317,7 +327,9 @@ async def broadcast(m: Message, command: CommandObject):
     await m.answer(f"Sent to {sent} of {len(ids)}.")
 
 async def saved_caption(state, uid):
-    aid = (await state.get_data()).get("article")
+    data = await state.get_data()
+    if data.get("caption"): return data["caption"]
+    aid = data.get("article")
     with Session() as db:
         a = db.query(Article).filter_by(id=aid or 0, user_id=uid).first()
     return a.caption if a else ""

@@ -16,8 +16,8 @@ def setup(uid, platform, tmp_path):
 
 @pytest.mark.parametrize("uid,platform", [(501, "facebook"), (502, "instagram")])
 def test_publish_once(monkeypatch, tmp_path, uid, platform):
-    async def call(c, method, url, **kw):
-        return {"id": "55", "status": {"video_status": "ready"}, "status_code": "FINISHED"}
+    async def call(c, method, url, *stage, **kw):
+        return {"id": "55", "data": {"scopes": ["instagram_content_publish"]}, "status": {"video_status": "ready"}, "status_code": "FINISHED"}
     monkeypatch.setattr(publish, "call", call)
     pid = setup(uid, platform, tmp_path)
     assert "published" in asyncio.run(publish.publish(pid))[1]

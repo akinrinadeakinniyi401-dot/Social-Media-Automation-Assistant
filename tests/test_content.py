@@ -13,7 +13,7 @@ def test_unique_and_paid(monkeypatch):
         db.add_all([User(id=601, plan="FREE"), User(id=602, plan="FREE")])
         core.set_plan(db.get(User, 601), "PRO"); db.commit()
     with pytest.raises(RuntimeError, match="paid"): asyncio.run(content.write(602, "x"))
-    assert asyncio.run(content.write(601, "x", "https://s"))[1]["caption"].count("https://s") == 1
+    assert asyncio.run(content.write(601, "x", "https://s"))[1]["caption"].count("https://") == 0
     with pytest.raises(RuntimeError, match="original"): asyncio.run(content.write(601, "x"))
 
 def test_rss():

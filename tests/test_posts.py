@@ -9,8 +9,8 @@ Base.metadata.create_all(engine)
                                                (703, "instagram", "a.jpg"), (704, "instagram", "")])
 def test_post_types(monkeypatch, tmp_path, uid, platform, name):
     urls = []
-    async def call(c, method, url, **kw):
-        urls.append(url); return {"id": "1", "status_code": "FINISHED"}
+    async def call(c, method, url, *stage, **kw):
+        urls.append(url); return {"id": "1", "status_code": "FINISHED", "data": {"scopes": ["instagram_content_publish"]}}
     monkeypatch.setattr(publish, "call", call)
     f = tmp_path / name if name else ""
     if name: Image.new("RGB", (900, 300)).save(f)

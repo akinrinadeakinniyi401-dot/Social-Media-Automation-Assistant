@@ -4,7 +4,8 @@ from xml.etree import ElementTree
 import httpx
 from .config import env
 from .core import plan_of
-from .db import Session, User, Article, Style, now
+from .db import Session, User, Article, Style, Source, now
+from .sources import publisher
 
 log = logging.getLogger(__name__)
 CATEGORIES = ["nigeria", "football", "entertainment", "celebrity", "world", "tech", "business"]
@@ -74,7 +75,7 @@ def hashtags(draft):
     return " ".join("#" + t for t in list(dict.fromkeys(tags))[:8])
 
 def compose(draft, link):
-    tail = (f"\n\nSource: {link}" if link else "") + "\n\n" + draft["hashtags"]
+    tail = (f"\n\nSource: {publisher(link)}" if link else "") + "\n\n" + draft["hashtags"]
     return f"{draft['headline']}\n\n{draft['body']}"[:2200 - len(tail)] + tail
 
 def quota_left(db, uid):
@@ -106,7 +107,9 @@ async def write(uid, source, link=""):
             with Session() as db:
                 a = Article(user_id=uid, headline=draft["headline"][:300], body=draft["body"],
                             caption=draft["caption"])
-                db.add(a); db.commit()
+                db.add(a); db.flush()
+                if link: db.merge(Source(article_id=a.id, url=link[:1000]))
+                db.commit()
                 return a.id, draft
     raise RuntimeError("Could not produce a sufficiently original article.")
 
