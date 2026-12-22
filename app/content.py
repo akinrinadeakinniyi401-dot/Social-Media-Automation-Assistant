@@ -1,4 +1,4 @@
-import json, re
+import asyncio, json, logging, re
 from difflib import SequenceMatcher
 from xml.etree import ElementTree
 import httpx
@@ -6,6 +6,7 @@ from .config import env
 from .core import plan_of
 from .db import Session, User, Article, Style, now
 
+log = logging.getLogger(__name__)
 CATEGORIES = ["nigeria", "football", "entertainment", "celebrity", "world", "tech", "business"]
 
 def norm(t): return " ".join(re.findall(r"\w+", t.lower()))
@@ -20,17 +21,50 @@ def too_similar(new, old):
             or ratio(new["headline"], old["headline"]) > 0.8
             or ratio(new["body"][:200], old["body"][:200]) > 0.75)
 
+def models():
+    names = [env("GEMINI_MODEL", "gemini-3.8-flash")] + env(
+        "GEMINI_FALLBACK_MODELS", "gemini-3.5-flash-lite,gemini-3.1-flash-lite").split(",")
+    return list(dict.fromkeys(n.strip() for n in names if n.strip()))
+
+async def request(prompt):
+    """Retry overload with backoff, then fall back to another model. Every failure is logged."""
+    key = env("GEMINI_API_KEY")
+    body = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"responseMimeType": "application/json"}}
+    code = "network"
+    async with httpx.AsyncClient(timeout=45) as c:
+        for model in models():
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            for attempt, pause in enumerate((2, 5), 1):
+                try:
+                    r = await c.post(url, headers={"x-goog-api-key": key}, json=body)
+                except httpx.HTTPError as e:
+                    code = "network"
+                    log.warning("Gemini model=%s attempt=%d network=%s", model, attempt, type(e).__name__)
+                else:
+                    if r.status_code == 200:
+                        log.info("Gemini model=%s succeeded", model)
+                        return r.json()
+                    code = r.status_code
+                    try: err = r.json()["error"]
+                    except (ValueError, KeyError, TypeError): err = {"message": r.text}
+                    log.warning("Gemini model=%s attempt=%d http=%s status=%s message=%s", model, attempt, code,
+                                err.get("status"), str(err.get("message"))[:300].replace(key, "***"))
+                    if code in (404, 429):
+                        break  # next model
+                    if code not in (500, 502, 503, 504):
+                        raise RuntimeError(f"AI setup error {code}. Contact the admin.")
+                await asyncio.sleep(pause)
+    raise RuntimeError(f"The AI service is busy ({code}). Please try again in a few minutes.")
+
 async def gemini(prompt):
     if not env("GEMINI_API_KEY"): raise RuntimeError("AI is not set up yet. Contact the admin.")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{env('GEMINI_MODEL', 'gemini-3.8-flash')}:generateContent"
-    async with httpx.AsyncClient(timeout=90) as c:
-        r = await c.post(url, headers={"x-goog-api-key": env("GEMINI_API_KEY")}, json={
-            "contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"responseMimeType": "application/json"}})
-    if r.status_code != 200: raise RuntimeError(f"AI service error {r.status_code}. Try again later.")
+    reply = await request(prompt)
     try:
-        d = json.loads(r.json()["candidates"][0]["content"]["parts"][-1]["text"])
+        d = json.loads(reply["candidates"][0]["content"]["parts"][-1]["text"])
         return {k: str(d[k]) for k in ("headline", "body", "caption", "hashtags", "thumbnail")}
     except (KeyError, IndexError, ValueError, TypeError):
+        log.warning("Gemini reply unusable: finish=%s",
+                    (reply.get("candidates") or [{}])[0].get("finishReason"))
         raise RuntimeError("The AI reply was unusable. Try again.")
 
 def quota_left(db, uid):
