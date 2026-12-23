@@ -91,6 +91,21 @@ class Source(Base):
     article_id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
     url: Mapped[str] = mapped_column(String(1000))
 
+class AutoSetting(Base):
+    __tablename__ = "auto_settings"
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    enabled: Mapped[bool]
+    approve: Mapped[bool]
+    accounts: Mapped[str] = mapped_column(String(300))
+    categories: Mapped[str] = mapped_column(String(200))
+    times: Mapped[str] = mapped_column(String(100))
+    daily: Mapped[int]
+
+class Seen(Base):
+    __tablename__ = "auto_seen"
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    key: Mapped[str] = mapped_column(String(220), primary_key=True)
+
 class UsedState(Base):
     __tablename__ = "used_states"
     nonce: Mapped[str] = mapped_column(String(64), primary_key=True)

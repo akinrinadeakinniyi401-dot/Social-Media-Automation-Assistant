@@ -10,8 +10,8 @@ from .config import DATA
 from .media import prepare_image
 from .posts import new_draft
 from .web import article, news_image
-from .discover import discover, trending
-from .sources import publisher, source_url, delete_article, clean
+from .discover import discover, trending, videos
+from .sources import source_url, delete_article, clean
 from .content import CATEGORIES, write
 from .db import Session, Article, Style, Feed
 
@@ -36,7 +36,7 @@ async def produce(m, uid, source, link=""):
         return await show(m, escape(str(e) if isinstance(e, RuntimeError) else "Writing failed. Try again."), BACK)
     await show(m, f"<b>{escape(d['headline'][:200])}</b>\n\n{escape(d['body'][:2800])}\n\n"
                f"{escape(d['hashtags'])}\n\n⚠️ Check the facts before publishing."
-               + (f"\nSource: {escape(link)}" if link else ""),
+               + "",
                *post_types(aid), BACK)
 
 def post_types(aid):
@@ -74,11 +74,20 @@ async def click(q: CallbackQuery, state: FSMContext):
         for n, x in enumerate(items, 1):
             proof = "" if "outlets" not in x else (f"\n   {x['outlets']} outlets reporting" if x["outlets"] > 1
                                                    else "\n   ⚠️ One outlet only, unconfirmed")
-            lines.append(f"{n}. {escape(x['title'][:140])} ({escape(publisher(x['link']))}){proof}")
+            lines.append(f"{n}. {escape(x['title'][:140])}{proof}")
         text = "\n\n".join(lines) or "No stories could be fetched. Try again in a minute."
-        if action == "trend": text = "🔥 <b>Trending Now</b> (news in the last 24h)\n\n" + text
-        await show(m, text + "\n\n<i>Includes data from the GDELT Project.</i>",
-                   *([[(str(i + 1), f"ai:news:{i}") for i in range(len(items))]] if items else []), BACK)
+        if action == "trend": text = "🔥 <b>Trending Now</b> (📰 articles)\n\n" + text
+        await show(m, text + "",
+                   *([[(str(i + 1), f"ai:news:{i}") for i in range(len(items))]] if items else []),
+                   *([[("🎬 Viral videos", "ai:vid")]] if action == "trend" else []), BACK)
+    elif action == "vid":
+        found = await videos()
+        if not found:
+            return await show(m, "Video discovery isn't available yet." if found is None else "No videos found right now.", BACK)
+        for v in found:
+            await m.answer(f"🎬 {escape(v['title'][:200])}\n{escape(v['creator'])} · {v['date']}\n{v['link']}", parse_mode="HTML")
+        await show(m, "Watch on YouTube using the links above. These videos belong to their creators and can't "
+                   "be downloaded or reposted here.", BACK)
     elif action == "news":
         items = data.get("items", [])
         if int(parts[2]) < len(items):

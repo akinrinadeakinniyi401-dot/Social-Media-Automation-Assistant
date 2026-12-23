@@ -62,7 +62,7 @@ def screen(uid, key):
                     kb([("💎 View plans", "sub")], HOME))
         if key == "menu":
             rows = [[("📊 Dashboard", "dash"), ("💎 Subscription", "sub")],
-                    [("🔥 Trending Now", "ai:trend")],
+                    [("🔥 Trending Now", "ai:trend"), ("🤖 Automatic Posting", "auto:home")],
                     [("📘 Facebook", "fb"), ("📸 Instagram", "ig")],
                     [("🎬 Video Editor", "video"), ("🎨 Branding", "brand")],
                     [("🗂 My Posts", "list"), ("✍️ AI Writer", "ai:home")],
@@ -101,7 +101,7 @@ def screen(uid, key):
             return (f"💎 <b>Subscription</b>\nYour plan: <b>{plan}</b>\n\n{lines}",
                     kb(*([[("Request PRO", "req:PRO"), ("Request BUSINESS", "req:BUSINESS")]] if plan == "FREE"
                          and not u.requested else []), HOME))
-        return (f"❓ <b>Help</b>\n\nUse the menu buttons. After subscribing, connect your accounts "
+        return (f"❓ <b>Help</b>\n\nNews discovery includes data from the GDELT Project.\nUse the menu buttons. After subscribing, connect your accounts "
                 f"or send a video.\n\nYour Telegram ID: <code>{uid}</code>", kb(HOME))
 
 def admin_screen(parts):

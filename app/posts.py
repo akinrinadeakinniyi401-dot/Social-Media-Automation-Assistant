@@ -42,7 +42,7 @@ def view(uid, data):
             return "🔒 Upgrade to PRO or BUSINESS to publish.", [[("💎 View plans", "sub")]]
         if action == "list":
             rows = db.query(Post).filter_by(user_id=uid).order_by(Post.id.desc()).limit(10)
-            buttons = [[(f"#{p.id} · {p.status}", f"post:{p.id}")] for p in rows]
+            buttons = [[(f"#{p.id} · {'awaiting approval' if p.status == 'draft' and p.account_id else p.status}", f"post:{p.id}")] for p in rows]
             return "🗂 <b>My Posts</b>" + ("" if buttons else "\n\nSend a video to create one."), buttons
         p = db.query(Post).filter_by(id=int(args[0]), user_id=uid).first()
         if not p: return "Post not found.", []

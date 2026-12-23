@@ -17,7 +17,8 @@ def publisher(link):
 def clean(caption):
     """No external links in anything published. WEBSITE_URL (your own blog) is added if set."""
     text = re.sub(r"Source:\s*(https?://\S+)", lambda m: "Source: " + publisher(m[1]), caption)
-    text = re.sub(r"(https?://|www\.)\S+", "", text).strip()
+    if not env("SHOW_SOURCE"): text = re.sub(r"(?m)^Source:.*$\n?", "", text)
+    text = re.sub(r"\n{3,}", "\n\n", re.sub(r"(https?://|www\.)\S+", "", text)).strip()
     site = env("WEBSITE_URL")
     return f"{text[:2199 - len(site)]}\n{site}" if site else text[:2200]
 
