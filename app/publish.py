@@ -1,11 +1,11 @@
-import asyncio, logging, re, sqlite3
+import asyncio, logging, re, sqlite3, time
 from datetime import timedelta
 from pathlib import Path
 import httpx
 from urllib.parse import urlparse
 from .config import DATA, env
 from .core import decrypt, encrypt, plan_of
-from .db import Session, Post, Account, User, engine, now
+from .db import Session, Post, Account, User, Audit, engine, now
 from .meta import version
 from .sources import clean
 
@@ -133,11 +133,37 @@ def backup():
     src.close(); dst.close()
     for old in sorted(folder.glob("app-*.db"))[:-7]: old.unlink()
 
+def expire():
+    """Downgrade lapsed plans once; data is kept. Returns the user ids to notify."""
+    done = []
+    with Session() as db:
+        for u in db.query(User).filter(User.plan != "FREE", User.expires < now()).all():
+            u.plan, u.expires, u.requested = "FREE", None, ""
+            db.add(Audit(action=f"expired:{u.id}")); done.append(u.id)
+        db.commit()
+    return done
+
+def cleanup():
+    """Remove week-old edited videos and news images no post uses, and day-old temp uploads."""
+    with Session() as db:
+        used = {p.file for p in db.query(Post)}
+    for f in (DATA / "users").glob("*/*"):
+        age = time.time() - f.stat().st_mtime
+        temp = f.suffix == ".tmp" and age > 86400
+        orphan = (f.name.endswith("_out.mp4") or f.name.startswith("news_")) and age > 604800
+        if temp or (orphan and str(f) not in used): f.unlink(missing_ok=True)
+
 async def scheduler(bot):
     recover()
     while True:
         try:
             backup()
+            cleanup()
+            for uid in expire():
+                log.info("Subscription expired for %s", uid)
+                try: await bot.send_message(uid, "Your subscription has expired. You're now on FREE. "
+                                                 "Your drafts and history are kept. Send /start to renew.")
+                except Exception as e: log.warning("Expiry notice failed: %s", type(e).__name__)
             with Session() as db:
                 due = [p.id for p in db.query(Post).filter(Post.status == "scheduled", Post.due <= now())]
             for pid in due:

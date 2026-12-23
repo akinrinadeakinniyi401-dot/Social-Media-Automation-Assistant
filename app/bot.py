@@ -62,6 +62,7 @@ def screen(uid, key):
                     kb([("💎 View plans", "sub")], HOME))
         if key == "menu":
             rows = [[("📊 Dashboard", "dash"), ("💎 Subscription", "sub")],
+                    [("🔥 Trending Now", "ai:trend")],
                     [("📘 Facebook", "fb"), ("📸 Instagram", "ig")],
                     [("🎬 Video Editor", "video"), ("🎨 Branding", "brand")],
                     [("🗂 My Posts", "list"), ("✍️ AI Writer", "ai:home")],
@@ -98,7 +99,8 @@ def screen(uid, key):
             lines = "\n\n".join(f"<b>{p}</b> · {escape(env('PRICE_' + p, 'Price on request'))}\n"
                 f"{PLANS[p][0]} accounts, {PLANS[p][1]} videos per month" for p in ("PRO", "BUSINESS"))
             return (f"💎 <b>Subscription</b>\nYour plan: <b>{plan}</b>\n\n{lines}",
-                    kb([("Request PRO", "req:PRO"), ("Request BUSINESS", "req:BUSINESS")], HOME))
+                    kb(*([[("Request PRO", "req:PRO"), ("Request BUSINESS", "req:BUSINESS")]] if plan == "FREE"
+                         and not u.requested else []), HOME))
         return (f"❓ <b>Help</b>\n\nUse the menu buttons. After subscribing, connect your accounts "
                 f"or send a video.\n\nYour Telegram ID: <code>{uid}</code>", kb(HOME))
 
@@ -127,6 +129,7 @@ def admin_screen(parts):
         expiry = u.expires.strftime("%d %b %Y") if u.expires else "none"
         return (f"👤 <b>{escape(label(u))}</b>\nID: <code>{i}</code>\nExpiry: {expiry}\nRequested: {u.requested or 'nothing'}",
                 kb([("✅ PRO 30 days", f"a:set:{i}:PRO"), ("✅ BUSINESS 30 days", f"a:set:{i}:BUSINESS")],
+                   *([[("➕ Extend 30 days", f"a:ext:{i}:{plan_of(u)}")]] if plan_of(u) != "FREE" else []),
                    [("⬇️ Set FREE", f"a:set:{i}:FREE"), ("✖️ Reject request", f"a:rej:{i}")],
                    [("♻️ Unban", f"a:unban:{i}") if u.banned else ("🚫 Ban", f"a:ban:{i}")], back))
 
@@ -134,11 +137,13 @@ def admin_act(parts):
     action, uid = parts[0], int(parts[1])
     with Session() as db:
         u = db.get(User, uid)
-        if action == "set": set_plan(u, parts[2])
+        if action == "set" and parts[2] != "FREE" and plan_of(u) == parts[2]:
+            return None  # repeat tap on approve must not add days
+        if action in ("set", "ext"): set_plan(u, parts[2])
         elif action == "rej": u.requested = ""
         else: u.banned = action == "ban"
         db.add(Audit(action=":".join(parts))); db.commit()
-    return {"set": f"Your plan is now {parts[-1]}.", "rej": "Your upgrade request was declined."}.get(action)
+    return {"set": f"Your plan is now {parts[-1]}.", "ext": f"Your {parts[-1]} plan was extended.", "rej": "Your upgrade request was declined."}.get(action)
 
 async def setup(bot):
     base = [BotCommand(command="start", description="Open the main menu")]
@@ -173,7 +178,7 @@ async def click(q: CallbackQuery, state: FSMContext):
         if not is_admin(uid):
             return await q.answer("Admin only", show_alert=True)
         parts = data.split(":")[1:] or ["admin"]
-        if parts[0] in ("set", "rej", "ban", "unban"):
+        if parts[0] in ("set", "ext", "rej", "ban", "unban"):
             note = (int(parts[1]), admin_act(parts))
             notice, parts = "Saved", ["user", parts[1]]
         view = admin_screen(parts)
@@ -182,11 +187,15 @@ async def click(q: CallbackQuery, state: FSMContext):
         if plan not in ("PRO", "BUSINESS"): return await q.answer()
         with Session() as db:
             u = db.get(User, uid)
-            new = u.requested != plan
-            u.requested = plan; db.commit()
+            active, pending = plan_of(u), u.requested
+            new = active == "FREE" and not pending
+            if new: u.requested = plan; db.commit()
+            until = u.expires.strftime("%d %b %Y") if active != "FREE" else ""
         if new:
             note = (int(env("ADMIN_TELEGRAM_ID")), f"New {plan} request from {uid}. Open /admin > Pending.")
-        notice, view = "Request sent to the admin", screen(uid, "sub")
+        notice = (f"You already have {active} until {until}" if until else
+                  "Request sent to the admin" if new else "You already have a pending request")
+        view = screen(uid, "sub")
     elif data.startswith("disc:"):
         with Session() as db:
             a = db.query(Account).filter_by(id=int(data[5:]), user_id=uid).first()
@@ -259,9 +268,10 @@ async def click(q: CallbackQuery, state: FSMContext):
         view = screen(uid, "brand" if data == "setbrand" else data)
     await q.answer(notice)
     try:
-        await q.message.edit_text(view[0], reply_markup=view[1], parse_mode="HTML")
-    except TelegramAPIError:
-        pass  # unchanged message
+        show = q.message.edit_text if q.message.text else q.message.answer
+        await show(view[0], reply_markup=view[1], parse_mode="HTML")
+    except TelegramAPIError as e:
+        if "not modified" not in str(e): log.warning("Could not show %s: %s", data, e)
     if note and note[1]:
         try: await q.bot.send_message(*note)
         except TelegramAPIError: pass
@@ -281,15 +291,16 @@ async def save_logo(m: Message, state: FSMContext):
         if plan_of(db.get(User, m.from_user.id)) == "FREE": return
     f = m.photo[-1] if m.photo else m.document
     folder = DATA / "users" / str(m.from_user.id); folder.mkdir(parents=True, exist_ok=True)
+    raw = folder / "upload.tmp"
     try:
         if (f.file_size or 0) > 5 * 1024 * 1024: raise ValueError
-        raw = folder / "upload.tmp"
         await m.bot.download(f, destination=raw)
         with Image.open(raw) as img:
             img = img.convert("RGBA"); img.thumbnail((300, 300)); img.save(folder / "logo_custom.png")
-        raw.unlink()
     except Exception:
         return await m.answer("Send an image under 5 MB.", reply_markup=kb(HOME))
+    finally:
+        raw.unlink(missing_ok=True)
     await state.clear()
     await m.answer("✅ Logo saved. It will be used on your next videos.", reply_markup=kb(HOME))
 

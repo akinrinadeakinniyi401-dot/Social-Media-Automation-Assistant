@@ -10,8 +10,9 @@ from .config import DATA
 from .media import prepare_image
 from .posts import new_draft
 from .web import article, news_image
-from .sources import source_url, delete_article, clean
-from .content import CATEGORIES, write, headlines
+from .discover import discover, trending
+from .sources import publisher, source_url, delete_article, clean
+from .content import CATEGORIES, write
 from .db import Session, Article, Style, Feed
 
 router = Router()
@@ -65,19 +66,27 @@ async def click(q: CallbackQuery, state: FSMContext):
         await state.set_state(AI.source if action == "text" else AI.style)
         await show(m, "Paste your article or notes." if action == "text" else
                    "Describe your writing style, audience and blog category.", BACK)
-    elif action == "cat":
-        with Session() as db:
-            urls = [f.url for f in db.query(Feed).filter_by(category=parts[2])]
-        items = await headlines(urls)
+    elif action in ("cat", "trend"):
+        await m.answer("🔎 Searching the news...")
+        items = await (discover(parts[2]) if action == "cat" else trending())
         await state.update_data(items=items)
-        text = "\n\n".join(f"{i + 1}. {escape(x['title'][:150])}" for i, x in enumerate(items))
-        await show(m, text or "No news sources for this category yet.",
+        lines = []
+        for n, x in enumerate(items, 1):
+            proof = "" if "outlets" not in x else (f"\n   {x['outlets']} outlets reporting" if x["outlets"] > 1
+                                                   else "\n   ⚠️ One outlet only, unconfirmed")
+            lines.append(f"{n}. {escape(x['title'][:140])} ({escape(publisher(x['link']))}){proof}")
+        text = "\n\n".join(lines) or "No stories could be fetched. Try again in a minute."
+        if action == "trend": text = "🔥 <b>Trending Now</b> (news in the last 24h)\n\n" + text
+        await show(m, text + "\n\n<i>Includes data from the GDELT Project.</i>",
                    *([[(str(i + 1), f"ai:news:{i}") for i in range(len(items))]] if items else []), BACK)
     elif action == "news":
         items = data.get("items", [])
         if int(parts[2]) < len(items):
             x = items[int(parts[2])]
             text, _ = await article(x["link"])
+            if not (text or x["summary"]):
+                return await show(m, "That article couldn't be read, so I won't write from a headline alone. "
+                                  "Pick another story.", BACK)
             await produce(m, uid, x["title"] + "\n" + x["summary"] + "\n" + text, x["link"])
     elif action in ("ask", "del"):
         aid = int(parts[2])
