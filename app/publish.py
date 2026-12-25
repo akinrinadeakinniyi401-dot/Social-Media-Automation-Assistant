@@ -104,6 +104,11 @@ async def publish(post_id):
                                              clean(p.caption), lambda: sent.append(1),
                                              lambda box: (setattr(p, "external_id", box), db.commit()))
             p.status, note = "published", f"✅ Post #{p.id} published to {a.name}."
+            db.commit()
+            # link videos are removed once every destination has confirmed
+            if Path(p.file).name.startswith("link_") and not db.query(Post).filter(
+                    Post.file == p.file, Post.status != "published").count():
+                Path(p.file).unlink(missing_ok=True)
         except Exception as e:
             log.exception("Publish %s failed", p.id)
             reason = str(e) if isinstance(e, (RuntimeError, PermissionError)) else type(e).__name__

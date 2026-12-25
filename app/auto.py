@@ -52,7 +52,9 @@ def change(uid, action, value=""):
         elif action == "daily": s.daily = s.daily % limit + 1
         db.commit()
         ready = s.accounts and s.categories
-        status = "Paused" if not s.enabled else "Active" if ready else "Active, but choose an account and a category"
+        mode = "waits for your approval" if s.approve else "publishes automatically"
+        status = ("Paused" if not s.enabled else "Active" if ready else
+                  "Active, but choose an account and a category") + f" · {mode}"
         rows = [[("⏸ Pause" if s.enabled else "▶️ Enable", "auto:on")],
                 [(("✋ Approval mode" if s.approve else "⚡ Automatic mode"), "auto:mode")]]
         rows += [[(f"{'✅' if str(a.id) in s.accounts.split(',') else '⬜'} {a.platform}: {a.name[:20]}",

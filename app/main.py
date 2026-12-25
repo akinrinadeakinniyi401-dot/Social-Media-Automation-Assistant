@@ -10,6 +10,7 @@ from .core import box, use_state, StateUsed, fingerprint, why_rejected
 from .db import Session
 from .publish import scheduler
 from .ai import router as ai_router
+from .link import router as link_router
 from .auto import router as auto_router, loop as auto_loop
 from .meta import fetch, save_pending, ConnectError
 
@@ -27,7 +28,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 async def lifespan(app):
     app.state.bot = Bot(env("BOT_TOKEN"))
     await setup(app.state.bot)
-    dp = Dispatcher(); dp.include_router(auto_router); dp.include_router(ai_router); dp.include_router(router)
+    dp = Dispatcher(); dp.include_router(link_router); dp.include_router(auto_router); dp.include_router(ai_router); dp.include_router(router)
     task = asyncio.create_task(dp.start_polling(app.state.bot, handle_signals=False))
     jobs = asyncio.create_task(scheduler(app.state.bot))
     auto = asyncio.create_task(auto_loop(app.state.bot))

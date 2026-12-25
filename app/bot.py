@@ -10,7 +10,7 @@ from aiogram.types import (Message, CallbackQuery, FSInputFile, InlineKeyboardMa
     BotCommand, BotCommandScopeChat)
 from .config import env, DATA, PLANS
 from .core import make_state, plan_of, set_plan, take_video
-from .db import Session, User, Account, UserToken, InstagramGrant, Audit, Post, Article
+from .db import Session, User, Account, UserToken, InstagramGrant, Audit, Post, Article, AutoSetting
 from .meta import login_url, config_id, confirm, get, ConnectError
 from .core import decrypt
 from .media import watermark, render, probe, prepare_image
@@ -52,6 +52,12 @@ def kb(*rows, pairs=False):
 HOME = [("⬅️ Back to Menu", "menu")]
 PAID = {"fb", "ig", "video", "brand"}
 
+def auto_label(db, uid):
+    s = db.get(AutoSetting, uid)
+    mode = "Off" if not s or not s.enabled or plan_of(db.get(User, uid)) == "FREE" else (
+        "Needs approval" if s.approve else "Automatic")
+    return f"🤖 Auto Post: {mode}"
+
 def screen(uid, key):
     with Session() as db:
         u = db.get(User, uid)
@@ -62,7 +68,8 @@ def screen(uid, key):
                     kb([("💎 View plans", "sub")], HOME))
         if key == "menu":
             rows = [[("📊 Dashboard", "dash"), ("💎 Subscription", "sub")],
-                    [("🔥 Trending Now", "ai:trend"), ("🤖 Automatic Posting", "auto:home")],
+                    [("🔥 Trending Now", "ai:trend"), (auto_label(db, uid), "auto:home")],
+                    [("🔗 Video from Link", "link:start")],
                     [("📘 Facebook", "fb"), ("📸 Instagram", "ig")],
                     [("🎬 Video Editor", "video"), ("🎨 Branding", "brand")],
                     [("🗂 My Posts", "list"), ("✍️ AI Writer", "ai:home")],
