@@ -48,3 +48,26 @@ def test_link_to_publish_and_delete(monkeypatch):
     assert len(rows) == 2
     asyncio.run(publish.publish(rows[0])); assert Path(p.file).exists()
     asyncio.run(publish.publish(rows[1])); assert not Path(p.file).exists()
+
+import httpx, pytest
+from yt_dlp.extractor.facebook import FacebookIE, FacebookReelIE
+
+SHARE = "https://www.facebook.com/share/r/1JXqEUGy8G/"
+REEL = "https://www.facebook.com/reel/123456789"
+
+@pytest.mark.parametrize("reply", [httpx.Response(302, headers={"location": REEL}),
+    httpx.Response(302, headers={"location": "https://www.facebook.com/login/?next=" + REEL}),
+    httpx.Response(200, text=f'<meta property="og:url" content="{REEL}" />')])
+def test_share_link_resolves(monkeypatch, reply):
+    real = httpx.AsyncClient
+    monkeypatch.setattr(link.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(lambda r: reply), **kw))
+    assert asyncio.run(link.resolve(SHARE)) == REEL
+    assert FacebookReelIE.suitable(REEL) and not FacebookIE.suitable(SHARE)
+
+def test_share_link_refused(monkeypatch):
+    real = httpx.AsyncClient
+    bad = httpx.Response(302, headers={"location": "https://evil.example/x"})
+    monkeypatch.setattr(link.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(lambda r: bad), **kw))
+    with pytest.raises(ValueError, match="full address"): asyncio.run(link.resolve(SHARE))

@@ -1,8 +1,9 @@
 import asyncio, logging, time, uuid
-from html import escape
+import re
+from html import escape, unescape
 from pathlib import Path
-from urllib.parse import urlparse
-import imageio_ffmpeg, yt_dlp
+from urllib.parse import urlparse, urljoin, parse_qs
+import httpx, imageio_ffmpeg, yt_dlp
 from aiogram import Router, F
 from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.context import FSMContext
@@ -30,6 +31,31 @@ def allowed(url):
     u = urlparse(url)
     host = u.hostname or ""
     return u.scheme == "https" and any(host == h or host.endswith("." + h) for h in HOSTS)
+
+async def resolve(url):
+    """Turn Facebook /share/ and fb.watch short links into the video's own address."""
+    u = urlparse(url)
+    if not (u.hostname == "fb.watch" or u.path.startswith("/share/")):
+        return url
+    async with httpx.AsyncClient(timeout=20) as c:
+        for _ in range(5):
+            r = await c.get(url)
+            if r.is_redirect:
+                target = urljoin(url, r.headers["location"])
+                if urlparse(target).path.startswith("/login"):
+                    target = parse_qs(urlparse(target).query).get("next", [""])[0]
+            else:
+                found = re.search(r'<meta property="og:url" content="([^"]+)"', r.text)
+                target = unescape(found[1]) if found else ""
+            if not allowed(target) or target == url:
+                break
+            url = target
+            if not urlparse(url).path.startswith("/share/"):
+                log.info("Short link resolved to %s", urlparse(url).path)
+                return url
+    log.warning("Short link not resolved: http=%s", r.status_code)
+    raise ValueError("Facebook didn't reveal the video behind this share link. Open it in a browser and "
+                     "send the full address (it contains /reel/, /watch or /videos/).")
 
 def download(url, stem, progress):
     """Public videos only: no logins or cookies. Runs in a worker thread."""
@@ -131,7 +157,7 @@ async def process(m, uid, url):
                 except TelegramAPIError: pass
     tick = asyncio.create_task(ticker())
     try:
-        src = await asyncio.to_thread(download, url, str(stem), progress)
+        src = await asyncio.to_thread(download, await resolve(url), str(stem), progress)
         length = min(await probe(src), 180)
         if not logo.exists():
             logo = folder / "logo.png"; watermark(brand, logo)
